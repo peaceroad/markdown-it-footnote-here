@@ -1,6 +1,6 @@
 # markdown-it-footnote-here
 
-This is [markdown-it](https://github.com/markdown-it/markdown-it) plugin. And, this plugin is a further fork of [markdown-it-footnote-here](https://github.com/uyumyuuy/markdown-it-footnote-here), which is a fork of the original [markdown-it-footnote](https://github.com/markdown-it/markdown-it-footnote) plugin.
+This is a [markdown-it](https://github.com/markdown-it/markdown-it) plugin and a further fork of [markdown-it-footnote-here](https://github.com/uyumyuuy/markdown-it-footnote-here), which is itself a fork of the original [markdown-it-footnote](https://github.com/markdown-it/markdown-it-footnote) plugin.
 
 This plugin inserts footnotes just below paragraphs.
 
@@ -31,17 +31,18 @@ Notice.
 - Endnotes default to a trailing backlink style, and repeated endnote references render backlinks for all occurrences with visible `a`, `b`, `c`, ... suffix markers.
 - When the same footnote/endnote label is defined multiple times, behavior is controlled by `duplicates.policy` (default: `warn`).
 - When a note starts or ends with a non-paragraph block such as a list, heading, blockquote, or fence, the plugin inserts standalone label/backlink paragraphs as needed so numbering and return links remain visible.
+- If an endnote definition is nested inside another note definition, endnotes are flattened into separate `<li>` elements in note-number order so the generated `<ol>` remains structurally valid.
 
 ## Endnotes
 
-When a footnote label starts with `endnotes.prefix` (default: `en-`), it is collected at the end of the document and rendered as endnotes. The reference/backlink label for endnotes uses `references.endnote.prefix` (default: `E`), so endnotes appear as `[E1]`, `[E2]`, ... By default, endnotes render the visible label at the start of the note body and the return link at the end.
+When a footnote label starts with `endnotes.prefix` (default: `en-`), it is collected at the end of the document and rendered as endnotes. This is a source-only classification marker: it is not used as the visible label or DOM prefix. As with ordinary named footnotes, the remainder of the source label identifies the note but does not determine its displayed number. The reference/backlink label for endnotes uses `references.endnote.prefix` (default: `E`), so endnotes appear as `[E1]`, `[E2]`, ... DOM ids/classes continue to use the fixed `en` prefix. By default, endnotes render the visible label at the start of the note body and the return link at the end.
 
 Markdown:
 
 ```md
 A paragraph.[^en-1]
 
-[^en-1]: A endnote.
+[^en-1]: An endnote.
 
 A paragraph.
 ```
@@ -54,7 +55,7 @@ HTML:
 <section aria-label="Notes" id="endnotes" role="doc-endnotes">
 <ol>
 <li id="en1">
-<p><span class="en-label">[E1]</span> A endnote. <a href="#en-ref1" class="en-backlink" role="doc-backlink" aria-label="Back to reference E1">↩</a></p>
+<p><span class="en-label">[E1]</span> An endnote. <a href="#en-ref1" class="en-backlink" role="doc-backlink" aria-label="Back to reference E1">↩</a></p>
 </li>
 </ol>
 </section>
@@ -142,7 +143,7 @@ const md = mdit().use(mditFootnoteHere, {
 - Locale note: localized defaults are resolved during the full markdown-it parse/core pass. If the locale changes, call `md.render(src, env)` again or re-parse the source; `renderer.render(existingTokens, ...)` does not retroactively rewrite localized HTML tokens that were already generated during core transforms.
 - Locale note: explicit strings always win over locale-aware defaults. Use `''` to disable the built-in default text instead of inheriting it.
 - Unreferenced note-definition note: when a note definition has no matching reference, the note still renders its visible label, but backlink anchors are omitted so broken `href` targets are not emitted.
-- `env.docId` note: if provided, it is URL-encoded and applied consistently to note/ref ids to keep links valid and safe.
+- `env.docId` note: if provided, it is URL-encoded and applied consistently to note/ref ids to keep links valid and safe. Ill-formed lone UTF-16 surrogates are replaced with U+FFFD before encoding instead of aborting the render.
 - Reused-render note: repeated renders are stable because duplicate-reference suffixes are fixed during parse, and changing `env.docId` on a reused `env` object updates generated ids consistently.
 - Renderer note: `footnote_ref` and `footnote_open` both resolve note target ids through renderer rule `footnote_anchor_name`, so custom note-anchor-name overrides keep reference `href` values and rendered note ids aligned.
 - Renderer note: hosts may call render paths without a populated `env` (for example, inline-only renders). In that case, references render without count-based suffixes; pass a shared `env` during parse+render to keep counts consistent.

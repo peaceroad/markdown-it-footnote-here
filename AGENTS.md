@@ -12,7 +12,7 @@ This document captures the current implementation workflow, especially around fo
   - Endnote handling: labels starting with `endnotes.prefix` (default `en-`) are endnotes; DOM ids/classes still use fixed `en`.
   - Duplicate definition handling: `duplicates.policy` (`warn|ignore|strict`), diagnostics in `env.footnoteHereDiagnostics.duplicateDefinitions`, optional style injection via `duplicates.injectStyle`.
   - Security: option strings are escaped before HTML output via `safeOptions`.
-  - Locale-aware defaults: `backlinks.<kind>.ariaLabelPrefix` and `endnotes.section.label` use built-in localized defaults when their normalized option value is `null`; locale resolution reads `env.locale`, `env.preferredLocales`, compatibility fallbacks (`env.lang`, `env.language`, `env.preferredLanguage`, `env.preferredLanguages`), then falls back to English.
+  - Locale-aware defaults: `backlinks.<kind>.ariaLabelPrefix` and `endnotes.section.label` use built-in localized defaults when their normalized option value is `null`; locale resolution reads `env.locale`, `env.preferredLocales`, compatibility fallbacks (`env.lang`, `env.language`, `env.preferredLanguage`, `env.preferredLanguages`), then falls back to English. Resolved runtimes are cached per plugin instance and per core state, not exposed on `env`.
   - `env.docId` is URL-encoded and consistently applied to note/ref ids; cached encoding must track `env.docId` changes on reused env objects.
   - Long-lived helper caches (`docId` memo, suffix tables) live in the plugin-instance closure, not module-global state.
   - Applying the plugin twice to the same markdown-it instance is unsupported and fails fast; use a fresh markdown-it instance for a different option set.
@@ -24,15 +24,17 @@ This document captures the current implementation workflow, especially around fo
 3) Parsing flow:
    - `footnote_def` registers notes into `env.footnotes` or `env.endnotes` based on `endnotes.prefix`.
    - On duplicate labels, behavior depends on `duplicates.policy`.
+   - Duplicate bodies are tokenized only to advance block state, then discarded; plugin-owned `env` state is restored so nested definitions inside a discarded duplicate cannot create dangling references.
    - `footnote_ref` resolves references from `env.footnotes` / `env.endnotes` and tags tokens with `isEndnote` plus a stable per-note reference ordinal for duplicate-marker rendering.
 4) Rendering flow:
-   - Locale-aware defaults are resolved lazily during core transforms and cached on `env` for the rest of that parse/core pass.
+   - Locale-aware defaults are resolved lazily during core transforms, reused from a bounded plugin-instance cache, and attached privately to the current core state for the rest of that pass.
+   - Note ranges use validated parse-time indexes on the normal fast path and fall back to a balanced scan of the current token stream after earlier core-rule insertions; standalone label/backlink paragraphs are scheduled and inserted in one backward expansion pass.
    - `footnote_anchor` injects leading labels/backlinks into note content.
    - If a note starts with a non-paragraph block, `footnote_anchor` inserts a standalone leading `<p>` for the note label/backlink.
    - `createAfterBackLinkToken` injects trailing backlinks only when `backlinks.<kind>.position` includes `after`, and uses the per-render localized `aria-label` prefix unless an explicit option string overrides it.
    - If a note ends with a non-paragraph block, trailing backlinks are emitted in a standalone trailing `<p>` so they stay at the end of the note.
    - `footnote_error_style` injects one `<style>` block only when enabled and duplicates exist.
-   - `endnotes_move` removes endnote blocks from inline positions and appends a `<section>` (attributes ordered aria-label -> id -> class -> role), using the localized section label unless an explicit option string overrides it.
+   - `endnotes_move` validates balanced endnote tokens, removes endnote blocks from inline positions, flattens nested endnotes by note id, and appends a `<section>` (attributes ordered aria-label -> id -> class -> role), using the localized section label unless an explicit option string overrides it.
 5) When adding options:
    - Update `README.md` and add fixtures under `test/`.
    - Extend `test/test.js` to load the new fixtures.

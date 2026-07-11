@@ -5,7 +5,6 @@ const FOOTNOTE_DOM_PREFIX = 'fn'
 const DEFAULT_DUPLICATE_DEFINITION_MESSAGE = '[Duplicate footnote label detected. Using the first definition.]'
 const PLUGIN_SENTINEL = Symbol.for('@peaceroad/markdown-it-footnote-here/installed')
 const ERROR_STYLE_CONTENT = '<style>\n:root {\n  --footnote-error-text: #b42318;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --footnote-error-text: #fca5a5;\n  }\n}\n.footnote-error-message {\n  color: var(--footnote-error-text);\n  font-weight: 600;\n  margin-right: 0.35em;\n}\n.footnote-error-backlink {\n  color: var(--footnote-error-text);\n  position: relative;\n}\n.footnote-error-backlink::before {\n  content: "";\n  position: absolute;\n  left: -0.35em;\n  top: 0.08em;\n  bottom: 0.08em;\n  width: 2px;\n  background: var(--footnote-error-text);\n  border-radius: 1px;\n}\n@media (forced-colors: active) {\n  .footnote-error-message,\n  .footnote-error-backlink {\n    color: CanvasText;\n  }\n  .footnote-error-backlink::before {\n    background: CanvasText;\n  }\n}\n</style>\n'
-const LOCALE_RUNTIME_ENV_KEY = '__footnoteHereLocaleRuntime'
 const ROOT_OPTION_KEYS = new Set(['references', 'backlinks', 'endnotes', 'duplicates'])
 const NOTE_KIND_KEYS = new Set(['footnote', 'endnote'])
 const REFERENCE_KIND_KEYS = new Set(['prefix', 'brackets', 'wrapInSup'])
@@ -61,10 +60,10 @@ const render_footnote_anchor_name = (tokens, idx, env, getDocIdPart) => {
   return getDocIdPart(env) + n
 }
 
-const renderAnchorName = (tokens, idx, env, slf, getDocIdPart) => {
+const renderAnchorName = (tokens, idx, options, env, slf, getDocIdPart) => {
   const rule = slf && slf.rules && slf.rules.footnote_anchor_name
   if (typeof rule === 'function') {
-    return rule(tokens, idx, null, env, slf)
+    return rule(tokens, idx, options, env, slf)
   }
   return render_footnote_anchor_name(tokens, idx, env, getDocIdPart)
 }
@@ -79,6 +78,27 @@ const ensureNotesEnv = (env, key) => {
     env[key] = { length: 0, refs: {}, positions: [] }
   }
   return env[key]
+}
+
+const detachPluginEnv = (env) => {
+  const snapshot = {
+    footnotes: env.footnotes,
+    endnotes: env.endnotes,
+    diagnostics: env.footnoteHereDiagnostics,
+  }
+  delete env.footnotes
+  delete env.endnotes
+  delete env.footnoteHereDiagnostics
+  return snapshot
+}
+
+const restorePluginEnv = (env, snapshot) => {
+  if (snapshot.footnotes !== undefined) env.footnotes = snapshot.footnotes
+  else delete env.footnotes
+  if (snapshot.endnotes !== undefined) env.endnotes = snapshot.endnotes
+  else delete env.endnotes
+  if (snapshot.diagnostics !== undefined) env.footnoteHereDiagnostics = snapshot.diagnostics
+  else delete env.footnoteHereDiagnostics
 }
 
 const isObjectRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -144,20 +164,39 @@ const createDefaultDuplicates = () => ({
   injectStyle: false,
 })
 
-const hasLabelWhitespace = (label) => {
-  for (let i = 0; i < label.length; i++) {
-    if (label.charCodeAt(i) <= 0x20) return true
-  }
-  return false
-}
-
 const findLabelEnd = (src, start, max) => {
-  for (let i = start; i < max - 1; i++) {
-    if (src.charCodeAt(i) === 0x5D /* ] */ && src.charCodeAt(i + 1) === 0x3A /* : */) {
-      return i
-    }
+  for (let i = start; i < max; i++) {
+    const ch = src.charCodeAt(i)
+    if (ch === 0x5D /* ] */) return i
+    if (ch <= 0x20) return -1
   }
   return -1
+}
+
+const encodeUrlComponent = (value) => {
+  try {
+    return encodeURIComponent(value)
+  } catch {
+    // encodeURIComponent throws on lone UTF-16 surrogates. Replace only the
+    // malformed code units so a caller-provided docId cannot abort rendering.
+    let wellFormed = ''
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        const next = value.charCodeAt(i + 1)
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          wellFormed += value[i] + value[++i]
+        } else {
+          wellFormed += '\uFFFD'
+        }
+      } else if (code >= 0xDC00 && code <= 0xDFFF) {
+        wellFormed += '\uFFFD'
+      } else {
+        wellFormed += value[i]
+      }
+    }
+    return encodeURIComponent(wellFormed)
+  }
 }
 
 const normalizeDuplicateDefinitionPolicy = (policy) => {
@@ -165,26 +204,26 @@ const normalizeDuplicateDefinitionPolicy = (policy) => {
   return 'warn'
 }
 
-const normalizeBacklinkPosition = (position) => {
+const normalizeBacklinkPosition = (position, fallback = 'before') => {
   if (position === 'before' || position === 'after' || position === 'both' || position === 'none') {
     return position
   }
-  return 'before'
+  return fallback
 }
 
-const normalizeBacklinkDuplicates = (duplicates) => {
+const normalizeBacklinkDuplicates = (duplicates, fallback = 'first') => {
   if (duplicates === 'all' || duplicates === 'first') return duplicates
-  return 'first'
+  return fallback
 }
 
-const normalizeBacklinkDuplicateMarker = (marker) => {
+const normalizeBacklinkDuplicateMarker = (marker, fallback = 'alpha') => {
   if (marker === 'numeric' || marker === 'alpha') return marker
-  return 'alpha'
+  return fallback
 }
 
-const normalizeBacklinkTrailingLabel = (label) => {
+const normalizeBacklinkTrailingLabel = (label, fallback = 'none') => {
   if (label === 'marker' || label === 'none') return label
-  return 'none'
+  return fallback
 }
 
 const normalizeHeadingLevel = (value) => {
@@ -248,18 +287,18 @@ const normalizeBacklinkKind = (value, path, overrides) => {
   if (!obj) return normalized
   assertAllowedKeys(obj, BACKLINK_KIND_KEYS, path)
   if (obj.position !== undefined) {
-    normalized.position = normalizeBacklinkPosition(obj.position)
+    normalized.position = normalizeBacklinkPosition(obj.position, normalized.position)
   }
   if (obj.duplicates !== undefined) {
-    normalized.duplicates = normalizeBacklinkDuplicates(obj.duplicates)
+    normalized.duplicates = normalizeBacklinkDuplicates(obj.duplicates, normalized.duplicates)
   }
   normalized.brackets = normalizeBrackets(obj.brackets, `${path}.brackets`, normalized.brackets)
   normalized.content = toOptionString(obj.content, normalized.content)
   if (obj.duplicateMarker !== undefined) {
-    normalized.duplicateMarker = normalizeBacklinkDuplicateMarker(obj.duplicateMarker)
+    normalized.duplicateMarker = normalizeBacklinkDuplicateMarker(obj.duplicateMarker, normalized.duplicateMarker)
   }
   if (obj.trailingLabel !== undefined) {
-    normalized.trailingLabel = normalizeBacklinkTrailingLabel(obj.trailingLabel)
+    normalized.trailingLabel = normalizeBacklinkTrailingLabel(obj.trailingLabel, normalized.trailingLabel)
   }
   if (hasOwn(obj, 'ariaLabelPrefix')) {
     normalized.ariaLabelPrefix = toLocaleAwareOptionString(obj.ariaLabelPrefix, normalized.ariaLabelPrefix)
@@ -432,15 +471,6 @@ const getKindRuntime = (kinds, isEndnote) => {
   return isEndnote ? kinds.endnote : kinds.footnote
 }
 
-const hasAnyDuplicateDefinition = (notes) => {
-  if (!notes || !notes.duplicateCounts) return false
-  const counts = notes.duplicateCounts
-  for (let i = 0; i < counts.length; i++) {
-    if (counts[i] > 0) return true
-  }
-  return false
-}
-
 const createSpaceToken = (state, level) => {
   const token = new state.Token('text', '', 0)
   token.content = ' '
@@ -448,14 +478,14 @@ const createSpaceToken = (state, level) => {
   return token
 }
 
-const render_footnote_ref = (tokens, idx, env, slf, getDocIdPart, formatRefSuffix, kinds) => {
+const render_footnote_ref = (tokens, idx, options, env, slf, getDocIdPart, formatRefSuffix, kinds) => {
   const token = tokens[idx]
   const kind = getKindRuntime(kinds, token.meta.isEndnote)
   const id = token.meta.id
   const n = id + 1
   const notes = env && env[kind.notesEnvKey]
   const docIdPart = getDocIdPart(env)
-  const noteAnchorName = renderAnchorName(tokens, idx, env, slf, getDocIdPart)
+  const noteAnchorName = renderAnchorName(tokens, idx, options, env, slf, getDocIdPart)
   const refIdBase = getRefIdBase(kind.noteDomPrefix, docIdPart)
   const totalCounts = notes && notes.totalCounts ? notes.totalCounts[id] || 0 : 0
   let suffix = ''
@@ -474,9 +504,9 @@ const render_footnote_ref = (tokens, idx, env, slf, getDocIdPart, formatRefSuffi
   return refHtml
 }
 
-const render_footnote_open = (tokens, idx, env, slf, kinds) => {
+const render_footnote_open = (tokens, idx, options, env, slf, getDocIdPart, kinds) => {
   const kind = getKindRuntime(kinds, tokens[idx].meta.isEndnote)
-  const id = slf.rules.footnote_anchor_name(tokens, idx, null, env, slf)
+  const id = renderAnchorName(tokens, idx, options, env, slf, getDocIdPart)
   const noteId = tokens[idx].meta.id
   const notes = env && env[kind.notesEnvKey]
   const hasDuplicate = !!(notes && notes.duplicateCounts && notes.duplicateCounts[noteId] > 0)
@@ -534,12 +564,10 @@ const render_footnote_anchor = (tokens, idx, env, getDocIdPart, formatRefSuffix,
   return link
 }
 
-const createAfterBackLinkToken = (state, count, n, kind, hasDuplicate, getDocIdPart, formatRefSuffix, getLocaleRuntime) => {
-  if (count <= 0) return null
+const createAfterBackLinkToken = (state, count, n, kind, hasDuplicate, getDocIdPart, formatRefSuffix, localeRuntime) => {
   const refIdBase = getRefIdBase(kind.noteDomPrefix, getDocIdPart(state.env))
   const backlinkClass = hasDuplicate ? kind.noteBacklinkErrorClass : kind.noteBacklinkClass
   const showAll = count > 1 && kind.showAllBacklinks
-  const localeRuntime = getLocaleRuntime(state.env)
   const backlinkAriaLabelPrefix = localeRuntime.backlinks[kind.isEndnote ? 'endnote' : 'footnote'].ariaLabelPrefix
   let html = ''
 
@@ -610,6 +638,23 @@ const createInlineParagraphTokens = (state, paragraphLevel, map, children) => {
   return [paragraphOpen, inline, paragraphClose]
 }
 
+const applyTokenInsertions = (tokens, insertions, insertedCount) => {
+  if (insertedCount === 0) return
+  const originalLength = tokens.length
+  let write = originalLength + insertedCount - 1
+  tokens.length = originalLength + insertedCount
+
+  // Expand backwards once so every original token is moved at most once.
+  for (let i = originalLength; i >= 0; i--) {
+    if (i < originalLength) tokens[write--] = tokens[i]
+    const inserted = insertions.get(i)
+    if (!inserted) continue
+    for (let j = inserted.length - 1; j >= 0; j--) {
+      tokens[write--] = inserted[j]
+    }
+  }
+}
+
 const footnote_plugin = (md, option) => {
   if (md[PLUGIN_SENTINEL]) {
     throw new Error('[markdown-it-footnote-here] Plugin is already installed on this markdown-it instance. Create a new markdown-it instance for different options.')
@@ -631,6 +676,8 @@ const footnote_plugin = (md, option) => {
   const endnotesHeadingTag = `h${endnotesSection.headingLevel}`
   const alphaSuffixCache = ['']
   const arabicSuffixCache = ['']
+  const localeRuntimeStateKey = Symbol('footnoteHereLocaleRuntime')
+  const localeRuntimeCache = new Map()
   let lastDocIdRaw = ''
   let lastDocIdValue = ''
   const getDocIdPart = (env) => {
@@ -638,7 +685,7 @@ const footnote_plugin = (md, option) => {
     const raw = typeof env.docId === 'string' && env.docId.length > 0 ? env.docId : ''
     if (raw === lastDocIdRaw) return lastDocIdValue
     lastDocIdRaw = raw
-    lastDocIdValue = raw ? `-${encodeURIComponent(raw)}-` : ''
+    lastDocIdValue = raw ? `-${encodeUrlComponent(raw)}-` : ''
     return lastDocIdValue
   }
   const formatRefSuffix = (index, useArabicNumerals) => {
@@ -674,7 +721,6 @@ const footnote_plugin = (md, option) => {
     const localeBacklinkAriaLabelPrefixEndnote = md.utils.escapeHtml(toOptionString(localeMessages?.backlinks?.endnote?.ariaLabelPrefix))
     const localeEndnotesSectionLabel = md.utils.escapeHtml(toOptionString(localeMessages?.endnotes?.section?.label))
     return {
-      locale,
       backlinks: {
         footnote: {
           ariaLabelPrefix: safeOptions.backlinks.footnote.ariaLabelPrefix === null
@@ -697,23 +743,23 @@ const footnote_plugin = (md, option) => {
     }
   }
 
-  const getLocaleRuntime = (env) => {
-    if (env && typeof env === 'object') {
-      const cached = env[LOCALE_RUNTIME_ENV_KEY]
-      if (cached) return cached
-      const locale = resolveLocaleFromEnv(env)
-      const runtime = createLocaleRuntime(locale)
-      env[LOCALE_RUNTIME_ENV_KEY] = runtime
-      return runtime
+  const getLocaleRuntime = (state) => {
+    const stateCached = state[localeRuntimeStateKey]
+    if (stateCached) return stateCached
+    const locale = resolveLocaleFromEnv(state.env)
+    let runtime = localeRuntimeCache.get(locale)
+    if (!runtime) {
+      runtime = createLocaleRuntime(locale)
+      localeRuntimeCache.set(locale, runtime)
     }
-    const locale = resolveLocaleFromEnv(env)
-    return createLocaleRuntime(locale)
+    state[localeRuntimeStateKey] = runtime
+    return runtime
   }
 
   const isSpace = md.utils.isSpace
 
-  md.renderer.rules.footnote_ref = (tokens, idx, _options, env, slf) => render_footnote_ref(tokens, idx, env, slf, getDocIdPart, formatRefSuffix, kinds)
-  md.renderer.rules.footnote_open = (tokens, idx, _options, env, slf) => render_footnote_open(tokens, idx, env, slf, kinds)
+  md.renderer.rules.footnote_ref = (tokens, idx, rendererOptions, env, slf) => render_footnote_ref(tokens, idx, rendererOptions, env, slf, getDocIdPart, formatRefSuffix, kinds)
+  md.renderer.rules.footnote_open = (tokens, idx, rendererOptions, env, slf) => render_footnote_open(tokens, idx, rendererOptions, env, slf, getDocIdPart, kinds)
   md.renderer.rules.footnote_close = (tokens, idx) => render_footnote_close(tokens, idx)
   md.renderer.rules.footnote_anchor = (tokens, idx, _options, env) => render_footnote_anchor(tokens, idx, env, getDocIdPart, formatRefSuffix, duplicateMessageHtml, kinds)
   md.renderer.rules.footnote_anchor_name  = (tokens, idx, _options, env) => render_footnote_anchor_name(tokens, idx, env, getDocIdPart)
@@ -727,7 +773,6 @@ const footnote_plugin = (md, option) => {
     if (state.env.footnotes) delete state.env.footnotes
     if (state.env.endnotes) delete state.env.endnotes
     if (state.env.footnoteHereDiagnostics) delete state.env.footnoteHereDiagnostics
-    if (state.env[LOCALE_RUNTIME_ENV_KEY]) delete state.env[LOCALE_RUNTIME_ENV_KEY]
   }
 
   const registerDuplicateDefinition = (state, notes, id, label, isEndnote, line) => {
@@ -757,10 +802,9 @@ const footnote_plugin = (md, option) => {
     if (src.charCodeAt(start) !== 0x5B/* [ */ || src.charCodeAt(start + 1) !== 0x5E/* ^ */) { return false; }
 
     const idx = findLabelEnd(src, start + 2, max)
-    if (idx < start + 3) { return false; }
+    if (idx < start + 3 || idx + 1 >= max || src.charCodeAt(idx + 1) !== 0x3A /* : */) { return false; }
 
     const label = src.slice(start + 2, idx)
-    if (hasLabelWhitespace(label)) { return false; }
     const pos = idx + 2
 
     if (silent) { return true; }
@@ -782,7 +826,10 @@ const footnote_plugin = (md, option) => {
       }
     }
 
-    let tokenStart = 0
+    // Tokenizing is still required to advance state.line, but definitions
+    // nested inside an ignored duplicate body must not leak into env.
+    const duplicateEnvSnapshot = isDuplicate ? detachPluginEnv(state.env) : null
+    const tokenStart = state.tokens.length
     let openToken = null
     if (!isDuplicate) {
       openToken = new state.Token('footnote_open', '', 1)
@@ -790,8 +837,6 @@ const footnote_plugin = (md, option) => {
       openToken.level = state.level++
       state.tokens.push(openToken)
       fn.positions.push(state.tokens.length - 1)
-    } else {
-      tokenStart = state.tokens.length
     }
 
     const oldBMark = bMarks[startLine]
@@ -848,6 +893,7 @@ const footnote_plugin = (md, option) => {
       openToken.meta.closeIndex = state.tokens.length - 1
     } else {
       state.tokens.length = tokenStart
+      restorePluginEnv(state.env, duplicateEnvSnapshot)
     }
 
     return true
@@ -865,49 +911,16 @@ const footnote_plugin = (md, option) => {
     const env = state.env
     if (!env || (!env.footnotes && !env.endnotes)) { return false; }
 
-    let pos = start + 2
-    for (; pos < posMax; pos++) {
-      const ch = src.charCodeAt(pos)
-      if (ch === 0x5D /* ] */) break
-      if (ch <= 0x20) { return false; } // whitespace/control chars are invalid in label
-    }
+    const labelEnd = findLabelEnd(src, start + 2, posMax)
+    if (labelEnd < start + 3) { return false; }
+    const pos = labelEnd + 1
 
-    if (pos >= posMax || pos === start + 2) { return false; }
-    pos++; // pos set next ']' position.
-
-    const label = src.slice(start + 2, pos - 1)
-    const preferEndnote = isEndnoteLabel(label, endnotesPrefix)
+    const label = src.slice(start + 2, labelEnd)
+    const isEndnote = isEndnoteLabel(label, endnotesPrefix)
     const key = ':' + label
-    const footnotes = env.footnotes
-    const endnotes = env.endnotes
-    const footRefs = footnotes && footnotes.refs
-    const endRefs = endnotes && endnotes.refs
-    let fn
-    let id
-    let isEndnote = false
-
-    if (preferEndnote && endRefs) {
-      id = endRefs[key]
-      if (id !== undefined) {
-        fn = endnotes
-        isEndnote = true
-      }
-    }
-    if (!fn && footRefs) {
-      id = footRefs[key]
-      if (id !== undefined) {
-        fn = footnotes
-      }
-    }
-    if (!fn && !preferEndnote && endRefs) {
-      id = endRefs[key]
-      if (id !== undefined) {
-        fn = endnotes
-        isEndnote = true
-      }
-    }
-
-    if (!fn) { return false; }
+    const fn = env[isEndnote ? 'endnotes' : 'footnotes']
+    const id = fn && fn.refs ? fn.refs[key] : undefined
+    if (id === undefined) { return false; }
     if (!silent) {
       const totalCounts = fn.totalCounts || (fn.totalCounts = [])
       const refOrdinal = (totalCounts[id] || 0) + 1
@@ -924,39 +937,65 @@ const footnote_plugin = (md, option) => {
   const footnote_anchor = (state) => {
     if (!state.env.footnotes && !state.env.endnotes) return
     const tokens = state.tokens
-    const noteEdits = []
+    const noteRanges = []
 
-    const collectAnchorEdits = (notes, kind) => {
-      const positions = notes && notes.positions
-      if (!positions || positions.length === 0) { return; }
-      const totalCounts = notes.totalCounts
-      const duplicateCounts = notes.duplicateCounts
-
-      for (let j = 0, len = positions.length; j < len; ++j) {
-        const posOpen = positions[j]
-        const t0 = tokens[posOpen]
-        if (!t0) continue
-        const posClose = t0.meta && t0.meta.closeIndex
-        if (posClose === undefined || posClose <= posOpen || posClose >= tokens.length) continue
-        const id = t0.meta.id
-        const duplicateDef = !!(duplicateCounts && duplicateCounts[id] > 0)
-        noteEdits.push({ posOpen, posClose, id, duplicateDef, counts: totalCounts && totalCounts[id], kind })
+    const collectIndexedRanges = (notes) => {
+      if (!notes) return true
+      const positions = notes.positions
+      if (!positions || positions.length !== notes.length) return false
+      for (let i = 0; i < positions.length; i++) {
+        const posOpen = positions[i]
+        const noteOpen = tokens[posOpen]
+        const posClose = noteOpen && noteOpen.meta ? noteOpen.meta.closeIndex : -1
+        const noteClose = tokens[posClose]
+        if (noteOpen?.type !== 'footnote_open' ||
+            noteClose?.type !== 'footnote_close' ||
+            posClose <= posOpen ||
+            noteOpen.meta.isEndnote !== noteClose.meta?.isEndnote) {
+          return false
+        }
+        noteRanges.push({ posOpen, posClose, noteOpen })
       }
+      return true
     }
 
-    collectAnchorEdits(state.env.footnotes, kinds.footnote)
-    collectAnchorEdits(state.env.endnotes, kinds.endnote)
+    // Parse-time indexes are the fast path. If an earlier core rule shifted the
+    // stream, discard them and derive balanced ranges from the current tokens.
+    if (!collectIndexedRanges(state.env.footnotes) || !collectIndexedRanges(state.env.endnotes)) {
+      noteRanges.length = 0
+      const rangeStack = []
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i]
+        if (token.type === 'footnote_open' && token.meta) {
+          rangeStack.push({ posOpen: i, noteOpen: token })
+        } else if (token.type === 'footnote_close' && token.meta) {
+          const range = rangeStack.pop()
+          if (!range || range.noteOpen.meta.isEndnote !== token.meta.isEndnote) return
+          range.posClose = i
+          noteRanges.push(range)
+        }
+      }
+      if (rangeStack.length > 0) return
+    }
 
-    noteEdits.sort((a, b) => b.posOpen - a.posOpen)
+    let insertions = null
+    let insertedCount = 0
+    const scheduleInsertion = (index, inserted) => {
+      if (!insertions) insertions = new Map()
+      const existing = insertions.get(index)
+      if (existing) existing.push(...inserted)
+      else insertions.set(index, inserted)
+      insertedCount += inserted.length
+    }
 
-    for (let i = 0; i < noteEdits.length; i++) {
-      const edit = noteEdits[i]
-      const { posOpen, posClose, id, duplicateDef, counts, kind } = edit
-      const noteOpen = tokens[posOpen]
-      if (!noteOpen || noteOpen.type !== 'footnote_open') continue
+    for (let i = 0; i < noteRanges.length; i++) {
+      const { posOpen, posClose, noteOpen } = noteRanges[i]
+      const kind = getKindRuntime(kinds, noteOpen.meta.isEndnote)
+      const notes = state.env[kind.notesEnvKey]
+      const id = noteOpen.meta.id
+      const counts = notes && notes.totalCounts ? notes.totalCounts[id] || 0 : 0
+      const duplicateDef = !!(notes && notes.duplicateCounts && notes.duplicateCounts[id] > 0)
       const paragraphLevel = noteOpen.level + 1
-      let leadingInsertion = null
-      let trailingInsertion = null
 
       const leadingAnchor = new state.Token('footnote_anchor', '', 0)
       leadingAnchor.meta = { id, isEndnote: kind.isEndnote, hasDuplicateDefinition: duplicateDef }
@@ -971,57 +1010,54 @@ const footnote_plugin = (md, option) => {
         firstInline.children.unshift(leadingAnchor)
       } else {
         const leadMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose))
-        leadingInsertion = {
-          index: posOpen + 1,
-          tokens: createInlineParagraphTokens(state, paragraphLevel, leadMap, [leadingAnchor]),
-        }
+        scheduleInsertion(
+          posOpen + 1,
+          createInlineParagraphTokens(state, paragraphLevel, leadMap, [leadingAnchor])
+        )
       }
 
-      if (kind.hasAfter) {
+      if (kind.hasAfter && counts > 0) {
         const trailingAnchor = createAfterBackLinkToken(
           state,
-          counts || 0,
+          counts,
           id + 1,
           kind,
           duplicateDef,
           getDocIdPart,
           formatRefSuffix,
-          getLocaleRuntime
+          getLocaleRuntime(state)
         )
 
-        if (trailingAnchor) {
-          const lastParagraphOpen = tokens[posClose - 3]
-          const lastInline = tokens[posClose - 2]
-          const lastParagraphClose = tokens[posClose - 1]
-          if (lastParagraphOpen && lastInline && lastParagraphClose &&
-              lastParagraphOpen.type === 'paragraph_open' &&
-              lastInline.type === 'inline' &&
-              lastParagraphClose.type === 'paragraph_close') {
-            if (!lastInline.children) lastInline.children = []
-            if (lastInline.children.length > 0) {
-              lastInline.children.push(createSpaceToken(state, lastInline.level))
-            }
-            lastInline.children.push(trailingAnchor)
-          } else {
-            const trailMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose, true))
-            trailingInsertion = {
-              index: posClose,
-              tokens: createInlineParagraphTokens(state, paragraphLevel, trailMap, [trailingAnchor]),
-            }
+        const lastParagraphOpen = tokens[posClose - 3]
+        const lastInline = tokens[posClose - 2]
+        const lastParagraphClose = tokens[posClose - 1]
+        if (lastParagraphOpen && lastInline && lastParagraphClose &&
+            lastParagraphOpen.type === 'paragraph_open' &&
+            lastInline.type === 'inline' &&
+            lastParagraphClose.type === 'paragraph_close') {
+          if (!lastInline.children) lastInline.children = []
+          if (lastInline.children.length > 0) {
+            lastInline.children.push(createSpaceToken(state, lastInline.level))
           }
+          lastInline.children.push(trailingAnchor)
+        } else {
+          const trailMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose, true))
+          scheduleInsertion(
+            posClose,
+            createInlineParagraphTokens(state, paragraphLevel, trailMap, [trailingAnchor])
+          )
         }
       }
-
-      if (trailingInsertion) tokens.splice(trailingInsertion.index, 0, ...trailingInsertion.tokens)
-      if (leadingInsertion) tokens.splice(leadingInsertion.index, 0, ...leadingInsertion.tokens)
     }
+
+    if (insertions) applyTokenInsertions(tokens, insertions, insertedCount)
   }
 
   const inject_error_style = (state) => {
     if (!options.duplicates.injectStyle) return
     if (!duplicateWarnEnabled) return
-    const hasDuplicate = hasAnyDuplicateDefinition(state.env.footnotes) || hasAnyDuplicateDefinition(state.env.endnotes)
-    if (!hasDuplicate) return
+    const diagnostics = state.env.footnoteHereDiagnostics
+    if (!diagnostics || diagnostics.duplicateDefinitions.length === 0) return
 
     const token = new state.Token('html_block', '', 0)
     token.content = ERROR_STYLE_CONTENT
@@ -1030,39 +1066,57 @@ const footnote_plugin = (md, option) => {
 
   const move_endnotes_to_section = (state) => {
     if (!endnotesPrefix) return
-    if (!state.env.endnotes || !state.env.endnotes.positions || state.env.endnotes.positions.length === 0) {
-      return
-    }
+    const endnotes = state.env.endnotes
+    if (!endnotes || endnotes.length === 0) return
 
     const tokens = state.tokens
-    const endnoteTokens = []
+    const seenIds = new Array(endnotes.length).fill(false)
+    const noteKindStack = []
+    let blockCount = 0
 
+    // Validate before mutating so malformed third-party token edits fail closed.
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token.type === 'footnote_open' && token.meta) {
+        const isEndnote = !!token.meta.isEndnote
+        noteKindStack.push(isEndnote)
+        if (isEndnote) {
+          const id = token.meta.id
+          if (!Number.isInteger(id) || id < 0 || id >= endnotes.length || seenIds[id]) return
+          seenIds[id] = true
+          blockCount++
+        }
+      } else if (token.type === 'footnote_close' && token.meta) {
+        const isEndnote = !!token.meta.isEndnote
+        if (noteKindStack.pop() !== isEndnote) return
+      }
+    }
+    if (noteKindStack.length !== 0 || blockCount !== endnotes.length) return
+
+    const endnoteBlocks = new Array(endnotes.length)
+    const blockStack = []
     let write = 0
-    let i = 0
-    while (i < tokens.length) {
+    for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
       if (token.type === 'footnote_open' && token.meta && token.meta.isEndnote) {
-        endnoteTokens.push(token)
-        i++
-        while (i < tokens.length) {
-          const t = tokens[i]
-          endnoteTokens.push(t)
-          if (t.type === 'footnote_close' && t.meta && t.meta.isEndnote) {
-            i++
-            break
-          }
-          i++
-        }
+        blockStack.push({ id: token.meta.id, tokens: [token] })
         continue
       }
-      tokens[write++] = token
-      i++
+      if (token.type === 'footnote_close' && token.meta && token.meta.isEndnote) {
+        const block = blockStack.pop()
+        block.tokens.push(token)
+        endnoteBlocks[block.id] = block.tokens
+        continue
+      }
+      if (blockStack.length > 0) {
+        blockStack[blockStack.length - 1].tokens.push(token)
+      } else {
+        tokens[write++] = token
+      }
     }
 
-    if (endnoteTokens.length === 0) return
-
     const sectionOpen = new state.Token('html_block', '', 0)
-    const localeRuntime = getLocaleRuntime(state.env)
+    const localeRuntime = getLocaleRuntime(state)
     const endnotesSectionLabel = localeRuntime.endnotes.section.label
     const attrs = []
     if (!endnotesSection.useHeading && endnotesSectionLabel) {
@@ -1083,7 +1137,11 @@ const footnote_plugin = (md, option) => {
 
     tokens.length = write
     tokens.push(sectionOpen)
-    for (let j = 0; j < endnoteTokens.length; j++) tokens.push(endnoteTokens[j])
+    for (let i = 0; i < endnoteBlocks.length; i++) {
+      const block = endnoteBlocks[i]
+      if (!block) continue
+      for (let j = 0; j < block.length; j++) tokens.push(block[j])
+    }
     tokens.push(sectionClose)
   }
 

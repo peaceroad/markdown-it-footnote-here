@@ -364,6 +364,29 @@ const runDirectTests = (pass) => {
   }
 
   try {
+    const rendered = createMd({
+      backlinks: {
+        endnote: {
+          position: 'invalid',
+          duplicates: 'invalid',
+          duplicateMarker: 'invalid',
+          trailingLabel: 'invalid',
+        },
+      },
+    }).render('A[^en-1][^en-1]\n\n[^en-1]: note\n')
+    assert.ok(rendered.includes('<span class="en-label">[E1]</span> note'))
+    assert.ok(rendered.includes('href="#en-ref1-a"'))
+    assert.ok(rendered.includes('href="#en-ref1-b"'))
+    assert.ok(rendered.includes('↩<sup>a</sup>'))
+    assert.ok(rendered.includes('↩<sup>b</sup>'))
+    console.log('Test: invalid-endnote-backlink-values-keep-kind-defaults >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: invalid-endnote-backlink-values-keep-kind-defaults >>> failed')
+    console.log(e.message)
+  }
+
+  try {
     const mdAfterFirst = createMd({
       backlinks: {
         footnote: { position: 'after', duplicates: 'first', trailingLabel: 'marker' },
@@ -454,6 +477,22 @@ const runDirectTests = (pass) => {
   } catch (e) {
     pass = false
     console.log('Test: duplicate-diagnostics >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const env = {}
+    const rendered = md.render('A[^1] B[^2]\n\n[^1]: one\n\n[^1]:\n    duplicate\n    [^2]: nested\n', env)
+    assert.ok(rendered.includes('B[^2]'))
+    assert.ok(!rendered.includes('id="fn-ref2"'))
+    assert.ok(!rendered.includes('id="fn2"'))
+    assert.strictEqual(env.footnotes.length, 1)
+    assert.strictEqual(env.footnotes.refs[':2'], undefined)
+    assert.strictEqual(env.footnoteHereDiagnostics.duplicateDefinitions.length, 1)
+    console.log('Test: duplicate-body-env-rollback >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: duplicate-body-env-rollback >>> failed')
     console.log(e.message)
   }
 
@@ -849,6 +888,125 @@ const runDirectTests = (pass) => {
   } catch (e) {
     pass = false
     console.log('Test: split-backlinks-by-kind >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const rendered = md.render('A[^a]b]\n\n[^a]b]: not a definition\n')
+    assert.strictEqual(rendered, '<p>A[^a]b]</p>\n<p>[^a]b]: not a definition</p>\n')
+    console.log('Test: definition-stops-at-first-close-bracket >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: definition-stops-at-first-close-bracket >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const rendered = md.render('A[^1]\n\n[^1]: note\n', { docId: 'bad\uD800id' })
+    assert.ok(rendered.includes('id="fn-bad%EF%BF%BDid-ref1"'))
+    assert.ok(rendered.includes('id="fn-bad%EF%BF%BDid-1"'))
+    console.log('Test: docid-lone-surrogate-safe >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: docid-lone-surrogate-safe >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const mdRendererOptions = mdit({ xhtmlOut: true }).use(footnotes)
+    mdRendererOptions.renderer.rules.footnote_anchor_name = (tokens, idx, options) => `${options.xhtmlOut ? '-xhtml-' : '-html-'}${tokens[idx].meta.id + 1}`
+    const rendered = mdRendererOptions.render('A[^1]\n\n[^1]: note\n')
+    assert.ok(rendered.includes('href="#fn-xhtml-1"'))
+    assert.ok(rendered.includes('id="fn-xhtml-1"'))
+    console.log('Test: custom-anchor-name-receives-renderer-options >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: custom-anchor-name-receives-renderer-options >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const source = 'A[^en-1] B[^en-2]\n\n[^en-1]:\n    outer\n    [^en-2]: nested\n'
+    const rendered = md.render(source)
+    assert.strictEqual((rendered.match(/<li id="en/g) || []).length, 2)
+    assert.strictEqual((rendered.match(/<\/li>/g) || []).length, 2)
+    assert.ok(rendered.indexOf('<li id="en1">') < rendered.indexOf('<li id="en2">'))
+    assert.ok(rendered.indexOf('</li>\n<li id="en2">') > 0)
+    assert.ok(!rendered.slice(0, rendered.indexOf('<section')).includes('</li>'))
+    console.log('Test: nested-endnotes-flattened >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: nested-endnotes-flattened >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const mdNestedAfter = createMd({ backlinks: { footnote: { position: 'after' } } })
+    const source = 'A[^1] B[^2]\n\n[^1]:\n    - outer\n\n    [^2]:\n        - nested\n'
+    const rendered = mdNestedAfter.render(source)
+    const innerBacklink = rendered.indexOf('href="#fn-ref2"')
+    const innerClose = rendered.indexOf('</aside>', innerBacklink)
+    const outerBacklink = rendered.indexOf('href="#fn-ref1"', innerClose)
+    const outerClose = rendered.indexOf('</aside>', outerBacklink)
+    assert.ok(innerBacklink > 0)
+    assert.ok(innerBacklink < innerClose)
+    assert.ok(innerClose < outerBacklink)
+    assert.ok(outerBacklink < outerClose)
+    assert.strictEqual((rendered.match(/<aside /g) || []).length, 2)
+    assert.strictEqual((rendered.match(/<\/aside>/g) || []).length, 2)
+    console.log('Test: nested-footnote-batched-insertions >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: nested-footnote-batched-insertions >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const mdShifted = createMd()
+    mdShifted.core.ruler.after('inline', 'test_shift_before_footnote_anchor', (state) => {
+      const token = new state.Token('html_block', '', 0)
+      token.content = '<!-- shifted -->\n'
+      state.tokens.unshift(token)
+    })
+    const rendered = mdShifted.render('A[^1]\n\n[^1]:\n    - item\n')
+    assert.ok(rendered.includes('<a href="#fn-ref1" class="fn-backlink"'))
+    assert.ok(rendered.includes('<aside id="fn1"'))
+    console.log('Test: earlier-core-token-insertion-safe >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: earlier-core-token-insertion-safe >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    const count = 120
+    const refs = []
+    const definitions = []
+    for (let i = 1; i <= count; i++) {
+      refs.push(`[^${i}]`)
+      definitions.push(`[^${i}]:\n    - item ${i}`)
+    }
+    const mdManyBlocks = createMd({ backlinks: { footnote: { position: 'both' } } })
+    const rendered = mdManyBlocks.render(`Refs ${refs.join(' ')}\n\n${definitions.join('\n\n')}`)
+    assert.strictEqual((rendered.match(/<aside /g) || []).length, count)
+    assert.strictEqual((rendered.match(/class="fn-backlink"/g) || []).length, count * 2)
+    assert.ok(rendered.includes(`id="fn${count}"`))
+    console.log('Test: many-block-note-insertions >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: many-block-note-insertions >>> failed')
+    console.log(e.message)
+  }
+
+  try {
+    for (const preset of ['default', 'commonmark', 'zero']) {
+      const rendered = mdit(preset).use(footnotes).render('A[^1]\n\n[^1]: note\n')
+      assert.ok(rendered.includes('<aside id="fn1"'))
+    }
+    console.log('Test: markdown-it-preset-smoke >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: markdown-it-preset-smoke >>> failed')
     console.log(e.message)
   }
 
