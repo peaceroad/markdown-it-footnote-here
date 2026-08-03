@@ -71,6 +71,56 @@ const md = mdit().use(mditFootnoteHere)
 md.render(/*...*/) // See examples above
 ```
 
+## Note grammar API
+
+Integrations that need footnote-style markers without this plugin's document-scoped numbering, placement, IDs, backlinks, or HTML can import the browser-safe pure scanners directly:
+
+```js
+import {
+  scanNoteDefinitionMarker,
+  scanNoteReferenceMarker,
+} from '@peaceroad/markdown-it-footnote-here/note-grammar.js'
+```
+
+Installing this package or importing this subpath does not activate the footnote renderer plugin. The plugin is registered only when its default export is passed to `md.use(...)`. Companion plugins can therefore depend on these scanners while leaving ordinary footnotes unhandled or delegating them to another footnote plugin.
+
+`scanNoteReferenceMarker(src, start, max)` recognizes `[^label]` and returns a fresh result object:
+
+```js
+{
+  label: 'tn-1',
+  start: 8,
+  end: 15,
+  labelStart: 10,
+  labelEnd: 14,
+}
+```
+
+`scanNoteDefinitionMarker(src, start, max)` recognizes `[^label]:` and returns:
+
+```js
+{
+  label: 'tn-1',
+  start: 0,
+  markerEnd: 8,
+  contentStart: 9,
+  labelStart: 2,
+  labelEnd: 6,
+}
+```
+
+All offsets are UTF-16 code-unit offsets and all end offsets are exclusive. `max` is optional and is clamped to `src.length`. The scanners return `null` for non-matches and invalid inputs, do not mutate their arguments or parser state, and have no dependency on markdown-it, tokens, `env`, locales, renderers, or Node.js APIs. Each successful call returns a fresh object that callers should treat as immutable.
+
+The scanners intentionally preserve this plugin's existing marker grammar:
+
+- Labels are non-empty and end at the first `]`.
+- Code units U+0000 through U+0020 are rejected inside labels. Other Unicode whitespace and control characters are not newly rejected by this API.
+- Label escapes, case folding, Unicode normalization, and prefix interpretation are not performed.
+- Definition markers require `:` immediately after `]`.
+- `contentStart` skips only U+0020 SPACE and U+0009 TAB after the definition marker, within the supplied range.
+
+These helpers only recognize marker boundaries. A consuming plugin remains responsible for rule ownership, definition bodies, scope, counters, IDs, backlinks, diagnostics, and output. No label prefix such as `tn-` or `table-` is reserved by this package.
+
 ## Install
 
 ```samp

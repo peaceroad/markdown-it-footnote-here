@@ -3,6 +3,10 @@
 This document captures the current implementation workflow, especially around footnotes/endnotes.
 
 ## Code overview
+- `note-grammar.js`:
+  - Browser-safe pure scanners for `[^label]` references and `[^label]:` definitions.
+  - Owns the single label-boundary implementation used by both the public API and `index.js`; it does not own note scope, numbering, IDs, backlinks, tokens, or rendering.
+  - Importing the grammar subpath must not register this plugin or require consumers to use its footnote rendering; companion plugins may combine the scanners with another footnote implementation.
 - `index.js`:
   - Rendering helpers: `render_footnote_ref`, `render_footnote_open/close`, `render_footnote_anchor`, and `createAfterBackLinkToken`.
   - Renderer compatibility: `footnote_ref` and `footnote_open` resolve note target ids via renderer rule `footnote_anchor_name`, so custom renderer overrides keep reference `href` values aligned with rendered note ids.
@@ -39,14 +43,22 @@ This document captures the current implementation workflow, especially around fo
    - Update `README.md` and add fixtures under `test/`.
    - Extend `test/test.js` to load the new fixtures.
    - Keep removed option names fail-fast. Do not silently reintroduce old aliases.
+6) When adding a public subpath or other backward-compatible public API:
+   - Treat it as a minor release while the package is pre-1.0 unless the project explicitly adopts another versioning policy.
+   - Keep `package.json` and any tracked lockfile root entry on the same version. This repository intentionally ignores `package-lock.json`; do not force-add it only for a release bump.
 
 ## Testing
-- Run `npm test` (uses `test/test.js` and fixtures under `test/`).
+- Run `npm test` (uses `test/note-grammar.js`, `test/package-boundary.js`, `test/test.js`, and fixtures under `test/`).
 - Optional perf check: run `npm run bench` for a fixed-corpus median render measurement.
 - Fixtures format: alternating `[Markdown]` and `[HTML]` blocks.
 - Keep direct assertions in `test/test.js` for non-fixture edge cases (env reuse, strict mode, style injection count, escaping, `docId` behavior, non-paragraph note starts/ends, removed-option failures, per-kind backlink customization).
+- Keep pure scanner input/offset/grammar assertions in `test/note-grammar.js`, including current acceptance of U+007F, U+0085, U+00A0, and U+3000.
+- Keep the published tarball root/subpath import contract in `test/package-boundary.js`, and exercise every documented scanner export from the installed subpath.
 
 ## Notes
+- The documented pure API is the extension-bearing subpath `@peaceroad/markdown-it-footnote-here/note-grammar.js`; do not add an `exports` map in the same compatibility change without auditing existing deep imports.
+- Package installation and subpath import are not plugin activation. Only the default export passed to `md.use(...)` may register the footnote block/inline/core/renderer rules; keep `note-grammar.js` side-effect-free.
+- Public scanners return `null` for invalid inputs/non-matches, use UTF-16 code-unit offsets, reject label code units U+0000 through U+0020, and treat the first `]` as the label terminator without escape processing.
 - `references.footnote` / `references.endnote` each accept:
   - `prefix`
   - `brackets.open` / `brackets.close`

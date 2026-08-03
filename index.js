@@ -1,4 +1,5 @@
 import { getLocaleMessages, resolveLocaleFromEnv } from './locales/index.js'
+import { scanNoteDefinitionMarker, scanNoteReferenceMarker } from './note-grammar.js'
 
 const ENDNOTE_DOM_PREFIX = 'en'
 const FOOTNOTE_DOM_PREFIX = 'fn'
@@ -163,15 +164,6 @@ const createDefaultDuplicates = () => ({
   message: DEFAULT_DUPLICATE_DEFINITION_MESSAGE,
   injectStyle: false,
 })
-
-const findLabelEnd = (src, start, max) => {
-  for (let i = start; i < max; i++) {
-    const ch = src.charCodeAt(i)
-    if (ch === 0x5D /* ] */) return i
-    if (ch <= 0x20) return -1
-  }
-  return -1
-}
 
 const encodeUrlComponent = (value) => {
   try {
@@ -756,8 +748,6 @@ const footnote_plugin = (md, option) => {
     return runtime
   }
 
-  const isSpace = md.utils.isSpace
-
   md.renderer.rules.footnote_ref = (tokens, idx, rendererOptions, env, slf) => render_footnote_ref(tokens, idx, rendererOptions, env, slf, getDocIdPart, formatRefSuffix, kinds)
   md.renderer.rules.footnote_open = (tokens, idx, rendererOptions, env, slf) => render_footnote_open(tokens, idx, rendererOptions, env, slf, getDocIdPart, kinds)
   md.renderer.rules.footnote_close = (tokens, idx) => render_footnote_close(tokens, idx)
@@ -796,16 +786,10 @@ const footnote_plugin = (md, option) => {
     const start = bMarks[startLine] + tShift[startLine]
     const max = eMarks[startLine]
 
-    // line should be at least 5 chars - "[^x]:"
-    if (start + 4 > max) { return false; }
+    const definition = scanNoteDefinitionMarker(src, start, max)
+    if (!definition) return false
 
-    if (src.charCodeAt(start) !== 0x5B/* [ */ || src.charCodeAt(start + 1) !== 0x5E/* ^ */) { return false; }
-
-    const idx = findLabelEnd(src, start + 2, max)
-    if (idx < start + 3 || idx + 1 >= max || src.charCodeAt(idx + 1) !== 0x3A /* : */) { return false; }
-
-    const label = src.slice(start + 2, idx)
-    const pos = idx + 2
+    const { label, markerEnd: pos, contentStart } = definition
 
     if (silent) { return true; }
 
@@ -847,20 +831,14 @@ const footnote_plugin = (md, option) => {
     const posAfterColon = pos
     const initial = state.sCount[startLine] + pos - (bMarks[startLine] + tShift[startLine])
     let offset = initial
-    let newPos = pos
+    const newPos = contentStart
 
-    while (newPos < max) {
-      const ch = src.charCodeAt(newPos)
-      if (isSpace(ch)) {
-        if (ch === 0x09) {
-          offset += 4 - offset % 4
-        } else {
-          offset++
-        }
+    for (let whitespacePos = pos; whitespacePos < newPos; whitespacePos++) {
+      if (src.charCodeAt(whitespacePos) === 0x09) {
+        offset += 4 - offset % 4
       } else {
-        break
+        offset++
       }
-      newPos++
     }
 
     state.tShift[startLine] = newPos - posAfterColon
@@ -911,11 +889,9 @@ const footnote_plugin = (md, option) => {
     const env = state.env
     if (!env || (!env.footnotes && !env.endnotes)) { return false; }
 
-    const labelEnd = findLabelEnd(src, start + 2, posMax)
-    if (labelEnd < start + 3) { return false; }
-    const pos = labelEnd + 1
-
-    const label = src.slice(start + 2, labelEnd)
+    const reference = scanNoteReferenceMarker(src, start, posMax)
+    if (!reference) return false
+    const { label, end: pos } = reference
     const isEndnote = isEndnoteLabel(label, endnotesPrefix)
     const key = ':' + label
     const fn = env[isEndnote ? 'endnotes' : 'footnotes']
