@@ -82,9 +82,9 @@ import {
 } from '@peaceroad/markdown-it-footnote-here/note-grammar.js'
 ```
 
-Installing this package or importing this subpath does not activate the footnote renderer plugin. The plugin is registered only when its default export is passed to `md.use(...)`. Companion plugins can therefore depend on these scanners while leaving ordinary footnotes unhandled or delegating them to another footnote plugin.
+Installing this package or importing this subpath does not activate the footnote plugin. The plugin is registered only when its default export is passed to `md.use(...)`. Companion plugins can therefore depend on these scanners while leaving ordinary footnotes unhandled or delegating them to another footnote plugin.
 
-`scanNoteReferenceMarker(src, start, max)` recognizes `[^label]` and returns a fresh result object:
+`scanNoteReferenceMarker(src, start, max)` recognizes `[^label]` beginning exactly at `start`. For example, `scanNoteReferenceMarker('See it: [^tn-1].', 8)` returns a fresh result object:
 
 ```js
 {
@@ -96,7 +96,7 @@ Installing this package or importing this subpath does not activate the footnote
 }
 ```
 
-`scanNoteDefinitionMarker(src, start, max)` recognizes `[^label]:` and returns:
+`scanNoteDefinitionMarker(src, start, max)` recognizes `[^label]:` beginning exactly at `start`. For example, `scanNoteDefinitionMarker('[^tn-1]: text', 0)` returns:
 
 ```js
 {
@@ -109,7 +109,9 @@ Installing this package or importing this subpath does not activate the footnote
 }
 ```
 
-All offsets are UTF-16 code-unit offsets and all end offsets are exclusive. `max` is optional and is clamped to `src.length`. The scanners return `null` for non-matches and invalid inputs, do not mutate their arguments or parser state, and have no dependency on markdown-it, tokens, `env`, locales, renderers, or Node.js APIs. Each successful call returns a fresh object that callers should treat as immutable.
+`src` must be a string, and `start` and a supplied `max` must be integers. `max` is an optional exclusive upper bound: the scanners inspect only the `[start, max)` range. It defaults to `src.length`, and larger values are clamped to `src.length`. Invalid arguments or ranges return `null`.
+
+All offsets are UTF-16 code-unit offsets. `end` points immediately after a reference marker, `markerEnd` points immediately after the definition colon, and `contentStart` points after any following space/tab run. `labelEnd` and these other end positions are exclusive. The scanners return `null` for non-matches, do not mutate their arguments or parser state, and have no dependency on markdown-it, tokens, `env`, locales, renderers, or Node.js APIs. Each successful call returns a fresh object that callers should treat as immutable.
 
 The scanners intentionally preserve this plugin's existing marker grammar:
 
