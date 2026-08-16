@@ -8,6 +8,7 @@ This document captures the current implementation workflow, especially around fo
   - Owns the single label-boundary implementation used by both the public API and `index.js`; it does not own note scope, numbering, IDs, backlinks, tokens, or rendering.
   - Importing the grammar subpath must not register this plugin or require consumers to use its footnote rendering; companion plugins may combine the scanners with another footnote implementation.
 - `index.js`:
+  - markdown-it 15 compatibility: use constructors and utilities from the active `state` / `md` instance; do not import `markdown-it/lib/*` package internals.
   - Rendering helpers: `render_footnote_ref`, `render_footnote_open/close`, `render_footnote_anchor`, and `createAfterBackLinkToken`.
   - Renderer compatibility: `footnote_ref` and `footnote_open` resolve note target ids via renderer rule `footnote_anchor_name`, so custom renderer overrides keep reference `href` values aligned with rendered note ids.
   - Parsing: custom block rule `footnote_def`, inline rule `footnote_ref`, core rule `footnote_anchor`, style injection rule `footnote_error_style`, and `endnotes_move` to append endnotes at the end.
@@ -54,6 +55,7 @@ This document captures the current implementation workflow, especially around fo
 - Keep direct assertions in `test/test.js` for non-fixture edge cases (env reuse, strict mode, style injection count, escaping, `docId` behavior, non-paragraph note starts/ends, removed-option failures, per-kind backlink customization).
 - Keep pure scanner input/offset/grammar assertions in `test/note-grammar.js`, including current acceptance of U+007F, U+0085, U+00A0, and U+3000.
 - Keep the published tarball root/subpath import contract in `test/package-boundary.js`, and exercise every documented scanner export from the installed subpath.
+- On markdown-it major upgrades, keep no-op token/env parity checks for ordinary reference links, image alt content, linkify boundaries, and entity decoding.
 
 ## Notes
 - The documented pure API is the extension-bearing subpath `@peaceroad/markdown-it-footnote-here/note-grammar.js`; do not add an `exports` map in the same compatibility change without auditing existing deep imports.

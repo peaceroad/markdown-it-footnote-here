@@ -26,6 +26,6 @@
     "bench": "node scripts/bench.js"
   },
   "devDependencies": {
-    "markdown-it": "^14.3.0"
+    "markdown-it": "^15.0.0"
   }
 }

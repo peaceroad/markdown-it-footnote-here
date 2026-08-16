@@ -999,6 +999,40 @@ const runDirectTests = (pass) => {
   }
 
   try {
+    const parityCases = [
+      {
+        options: {},
+        source: 'A [reference][target].\n\n[target]: https://example.com "Title"\n',
+      },
+      {
+        options: {},
+        source: '![alt `code` *text*](https://example.com/image.png)\n',
+      },
+      {
+        options: { linkify: true },
+        source: 'Visit https://example.com/path。次\n',
+      },
+      {
+        options: {},
+        source: '&copy; &copy and &#169; &#169\n',
+      },
+    ]
+    for (const { options, source } of parityCases) {
+      const plain = mdit(options)
+      const withFootnotes = mdit(options).use(footnotes)
+      const plainEnv = {}
+      const footnoteEnv = {}
+      assert.deepStrictEqual(withFootnotes.parse(source, footnoteEnv), plain.parse(source, plainEnv))
+      assert.deepStrictEqual(footnoteEnv, plainEnv)
+    }
+    console.log('Test: markdown-it-noop-parity >>>')
+  } catch (e) {
+    pass = false
+    console.log('Test: markdown-it-noop-parity >>> failed')
+    console.log(e.message)
+  }
+
+  try {
     for (const preset of ['default', 'commonmark', 'zero']) {
       const rendered = mdit(preset).use(footnotes).render('A[^1]\n\n[^1]: note\n')
       assert.ok(rendered.includes('<aside id="fn1"'))

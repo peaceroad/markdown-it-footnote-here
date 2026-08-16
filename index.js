@@ -789,7 +789,7 @@ const footnote_plugin = (md, option) => {
     const definition = scanNoteDefinitionMarker(src, start, max)
     if (!definition) return false
 
-    const { label, markerEnd: pos, contentStart } = definition
+    const { label, markerEnd, contentStart } = definition
 
     if (silent) { return true; }
 
@@ -828,12 +828,10 @@ const footnote_plugin = (md, option) => {
     const oldSCount = state.sCount[startLine]
     const oldParentType = state.parentType
 
-    const posAfterColon = pos
-    const initial = state.sCount[startLine] + pos - (bMarks[startLine] + tShift[startLine])
+    const initial = state.sCount[startLine] + markerEnd - (bMarks[startLine] + tShift[startLine])
     let offset = initial
-    const newPos = contentStart
 
-    for (let whitespacePos = pos; whitespacePos < newPos; whitespacePos++) {
+    for (let whitespacePos = markerEnd; whitespacePos < contentStart; whitespacePos++) {
       if (src.charCodeAt(whitespacePos) === 0x09) {
         offset += 4 - offset % 4
       } else {
@@ -841,10 +839,10 @@ const footnote_plugin = (md, option) => {
       }
     }
 
-    state.tShift[startLine] = newPos - posAfterColon
+    state.tShift[startLine] = contentStart - markerEnd
     state.sCount[startLine] = offset - initial
 
-    state.bMarks[startLine] = posAfterColon
+    state.bMarks[startLine] = markerEnd
     state.blkIndent += 4
     state.parentType = 'footnote'
 
@@ -882,8 +880,9 @@ const footnote_plugin = (md, option) => {
     const src = state.src
     const start = state.pos
     const posMax = state.posMax
-    if (start + 3 >= posMax) { return false; } // - "[^x]"
-    if (src.charCodeAt(start) !== 0x5B/* [ */ || src.charCodeAt(start + 1) !== 0x5E/* ^ */) {
+    if (src.charCodeAt(start) !== 0x5B/* [ */ ||
+        start + 3 >= posMax || // - "[^x]"
+        src.charCodeAt(start + 1) !== 0x5E/* ^ */) {
       return false
     }
     const env = state.env
