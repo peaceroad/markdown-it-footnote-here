@@ -6,41 +6,24 @@ const LOCALE_MESSAGES = {
   ja: jaMessages,
 }
 
-const normalizeLocaleTag = (value) => {
-  if (value === undefined || value === null) return ''
-  const token = String(value).trim().toLowerCase().replace(/_/g, '-')
-  if (!token) return ''
-  const dash = token.indexOf('-')
-  return dash === -1 ? token : token.slice(0, dash)
+const supportedLocale = (value) => {
+  if (value == null) return ''
+  const tag = String(value).trim()
+  const separator = tag.search(/[-_]/)
+  const locale = (separator < 0 ? tag : tag.slice(0, separator)).toLowerCase()
+  return Object.hasOwn(LOCALE_MESSAGES, locale) ? locale : ''
 }
 
-const getFirstLocaleCandidate = (value) => {
-  if (Array.isArray(value)) {
-    return value.length > 0 ? value[0] : ''
-  }
-  return value
-}
+const firstLocale = (value) => Array.isArray(value) ? value[0] : value
 
-export const resolveLocaleFromEnv = (env) => {
-  const candidates = [
-    env?.locale,
-    getFirstLocaleCandidate(env?.preferredLocales),
-    env?.lang,
-    env?.language,
-    env?.preferredLanguage,
-    getFirstLocaleCandidate(env?.preferredLanguages),
-  ]
+export const resolveLocaleFromEnv = (env) =>
+  supportedLocale(env?.locale) ||
+  supportedLocale(firstLocale(env?.preferredLocales)) ||
+  supportedLocale(env?.lang) ||
+  supportedLocale(env?.language) ||
+  supportedLocale(env?.preferredLanguage) ||
+  supportedLocale(firstLocale(env?.preferredLanguages)) ||
+  'en'
 
-  for (let i = 0; i < candidates.length; i++) {
-    const locale = normalizeLocaleTag(candidates[i])
-    if (locale && LOCALE_MESSAGES[locale]) return locale
-  }
-
-  return 'en'
-}
-
-export const getLocaleMessages = (locale) => {
-  const normalized = normalizeLocaleTag(locale)
-  return LOCALE_MESSAGES[normalized] || LOCALE_MESSAGES.en
-}
+export const getLocaleMessages = (locale) => LOCALE_MESSAGES[supportedLocale(locale)] || enMessages
 

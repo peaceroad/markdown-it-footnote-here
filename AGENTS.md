@@ -1,97 +1,59 @@
-# Workflow for Updating markdown-it-footnote-here
+# Workflow for updating markdown-it-footnote-here
 
-This document captures the current implementation workflow, especially around footnotes/endnotes.
+## Runtime boundaries
 
-## Code overview
-- `note-grammar.js`:
-  - Browser-safe pure scanners for `[^label]` references and `[^label]:` definitions.
-  - Owns the single label-boundary implementation used by both the public API and `index.js`; it does not own note scope, numbering, IDs, backlinks, tokens, or rendering.
-  - Importing the grammar subpath must not register this plugin or require consumers to use its footnote rendering; companion plugins may combine the scanners with another footnote implementation.
-- `index.js`:
-  - markdown-it 15 compatibility: use constructors and utilities from the active `state` / `md` instance; do not import `markdown-it/lib/*` package internals.
-  - Rendering helpers: `render_footnote_ref`, `render_footnote_open/close`, `render_footnote_anchor`, and `createAfterBackLinkToken`.
-  - Renderer compatibility: `footnote_ref` and `footnote_open` resolve note target ids via renderer rule `footnote_anchor_name`, so custom renderer overrides keep reference `href` values aligned with rendered note ids.
-  - Parsing: custom block rule `footnote_def`, inline rule `footnote_ref`, core rule `footnote_anchor`, style injection rule `footnote_error_style`, and `endnotes_move` to append endnotes at the end.
-  - Options are normalized into four groups: `references`, `backlinks`, `endnotes`, and `duplicates`.
-  - Runtime note config is precomputed per kind (`footnote`, `endnote`) so renderer/core hot paths only read finished kind configs.
-  - Endnote handling: labels starting with `endnotes.prefix` (default `en-`) are endnotes; DOM ids/classes still use fixed `en`.
-  - Duplicate definition handling: `duplicates.policy` (`warn|ignore|strict`), diagnostics in `env.footnoteHereDiagnostics.duplicateDefinitions`, optional style injection via `duplicates.injectStyle`.
-  - Security: option strings are escaped before HTML output via `safeOptions`.
-  - Locale-aware defaults: `backlinks.<kind>.ariaLabelPrefix` and `endnotes.section.label` use built-in localized defaults when their normalized option value is `null`; locale resolution reads `env.locale`, `env.preferredLocales`, compatibility fallbacks (`env.lang`, `env.language`, `env.preferredLanguage`, `env.preferredLanguages`), then falls back to English. Resolved runtimes are cached per plugin instance and per core state, not exposed on `env`.
-  - `env.docId` is URL-encoded and consistently applied to note/ref ids; cached encoding must track `env.docId` changes on reused env objects.
-  - Long-lived helper caches (`docId` memo, suffix tables) live in the plugin-instance closure, not module-global state.
-  - Applying the plugin twice to the same markdown-it instance is unsupported and fails fast; use a fresh markdown-it instance for a different option set.
+- Keep the public scanners in `note-grammar.js` browser-safe and side-effect-free. Both the public API and `index.js` use the same label boundaries for `[^label]` and `[^label]:`. Document scope, numbering, IDs, backlinks, tokens, and rendering belong to the consumer.
+- Installing the package or importing `@peaceroad/markdown-it-footnote-here/note-grammar.js` must leave the parser untouched. A companion plugin can use the scanners with a different note renderer. Only `md.use(...)` with the default export registers this plugin.
+- Use the active `state` and `md` constructors and utilities for markdown-it 15 compatibility. Avoid imports from `markdown-it/lib/*`.
 
-## Adding features / making changes
-1) Review normalized options and runtime builders in `index.js`.
-2) Keep DOM prefixes stable:
-   - Footnotes use `fn`; endnotes use `en` for ids/classes (`en1`, `en-ref1`, etc.).
-3) Parsing flow:
-   - `footnote_def` registers notes into `env.footnotes` or `env.endnotes` based on `endnotes.prefix`.
-   - On duplicate labels, behavior depends on `duplicates.policy`.
-   - Duplicate bodies are tokenized only to advance block state, then discarded; plugin-owned `env` state is restored so nested definitions inside a discarded duplicate cannot create dangling references.
-   - `footnote_ref` resolves references from `env.footnotes` / `env.endnotes` and tags tokens with `isEndnote` plus a stable per-note reference ordinal for duplicate-marker rendering.
-4) Rendering flow:
-   - Locale-aware defaults are resolved lazily during core transforms, reused from a bounded plugin-instance cache, and attached privately to the current core state for the rest of that pass.
-   - Note ranges use validated parse-time indexes on the normal fast path and fall back to a balanced scan of the current token stream after earlier core-rule insertions; standalone label/backlink paragraphs are scheduled and inserted in one backward expansion pass.
-   - `footnote_anchor` injects leading labels/backlinks into note content.
-   - If a note starts with a non-paragraph block, `footnote_anchor` inserts a standalone leading `<p>` for the note label/backlink.
-   - `createAfterBackLinkToken` injects trailing backlinks only when `backlinks.<kind>.position` includes `after`, and uses the per-render localized `aria-label` prefix unless an explicit option string overrides it.
-   - If a note ends with a non-paragraph block, trailing backlinks are emitted in a standalone trailing `<p>` so they stay at the end of the note.
-   - `footnote_error_style` injects one `<style>` block only when enabled and duplicates exist.
-   - `endnotes_move` validates balanced endnote tokens, removes endnote blocks from inline positions, flattens nested endnotes by note id, and appends a `<section>` (attributes ordered aria-label -> id -> class -> role), using the localized section label unless an explicit option string overrides it.
-5) When adding options:
-   - Update `README.md` and add fixtures under `test/`.
-   - Extend `test/test.js` to load the new fixtures.
-   - Keep removed option names fail-fast. Do not silently reintroduce old aliases.
-6) When adding a public subpath or other backward-compatible public API:
-   - Treat it as a minor release while the package is pre-1.0 unless the project explicitly adopts another versioning policy.
-   - Keep `package.json` and any tracked lockfile root entry on the same version. This repository intentionally ignores `package-lock.json`; do not force-add it only for a release bump.
+## Setup and option flow
 
-## Testing
-- Run `npm test` (uses `test/note-grammar.js`, `test/package-boundary.js`, `test/test.js`, and fixtures under `test/`).
-- Optional perf check: run `npm run bench` for a fixed-corpus median render measurement.
-- Fixtures format: alternating `[Markdown]` and `[HTML]` blocks.
-- Keep direct assertions in `test/test.js` for non-fixture edge cases (env reuse, strict mode, style injection count, escaping, `docId` behavior, non-paragraph note starts/ends, removed-option failures, per-kind backlink customization).
-- Keep pure scanner input/offset/grammar assertions in `test/note-grammar.js`, including current acceptance of U+007F, U+0085, U+00A0, and U+3000.
-- Keep the published tarball root/subpath import contract in `test/package-boundary.js`, and exercise every documented scanner export from the installed subpath.
-- On markdown-it major upgrades, keep no-op token/env parity checks for ordinary reference links, image alt content, linkify boundaries, and entity decoding.
+Start in `index.js`. Trace each changed option through `normalizeOptions`, its group normalizer, and the renderer or rule that consumes it. `buildKindRuntime` prepares settings for each note kind. Escape option strings with `md.utils.escapeHtml` when preparing kind settings, localized HTML, and duplicate warnings.
 
-## Notes
-- The documented pure API is the extension-bearing subpath `@peaceroad/markdown-it-footnote-here/note-grammar.js`; do not add an `exports` map in the same compatibility change without auditing existing deep imports.
-- Package installation and subpath import are not plugin activation. Only the default export passed to `md.use(...)` may register the footnote block/inline/core/renderer rules; keep `note-grammar.js` side-effect-free.
-- Public scanners return `null` for invalid inputs/non-matches, use UTF-16 code-unit offsets, reject label code units U+0000 through U+0020, and treat the first `]` as the label terminator without escape processing.
-- `references.footnote` / `references.endnote` each accept:
-  - `prefix`
-  - `brackets.open` / `brackets.close`
-  - `wrapInSup`
-- `backlinks.footnote` / `backlinks.endnote` each accept:
-  - `position`: `before | after | both | none`
-  - `duplicates`: `first | all`
-  - `brackets.open` / `brackets.close`
-  - `content`
-  - `duplicateMarker`: `alpha | numeric`
-  - `trailingLabel`: `none | marker`
-  - `ariaLabelPrefix`
-- Current defaults intentionally differ by kind:
-  - footnotes: `position: 'before'`, `duplicates: 'first'`, `trailingLabel: 'none'`
-  - endnotes: `position: 'after'`, `duplicates: 'all'`, `trailingLabel: 'marker'`
-  - both kinds default to `duplicateMarker: 'alpha'`; alphabetic suffixes keep repeated-reference markers visually distinct from note numbers.
-- `endnotes.prefix` disables endnotes when empty.
-- `endnotes.section.useHeading` true: render `<h{headingLevel}>` with `endnotes.section.label`; false: use `aria-label` without heading.
-- `endnotes.section.headingLevel` is normalized to an integer in `1..6` and defaults to `2`.
-- `backlinks.<kind>.ariaLabelPrefix` and `endnotes.section.label` accept explicit strings. `null` / `undefined` means locale-aware auto, while `''` is an explicit empty override.
-- Locale-aware defaults are part of the parse/core pipeline contract. If locale changes, run `md.render(src, env)` again or re-parse the source; `renderer.render(existingTokens, ...)` does not rewrite localized HTML that was already baked into tokens.
-- Duplicate markers are always applied to ref/backlink ids when a note is referenced multiple times; visible suffixes are only added where the active backlink mode requires them.
-- Notes with `position: 'after'` or `position: 'none'` still render a leading non-link label span so the note number remains visible.
-- Unreferenced note definitions still render their visible label, but backlink anchors are omitted so the plugin does not emit broken `href` targets.
-- For notes that start or end with non-paragraph blocks (lists, headings, fences, blockquotes), the plugin may insert standalone label/backlink paragraphs to keep numbering and return links visible.
-- For duplicate warnings, classes/messages are:
-  - block: `footnote-error`
-  - backlink: `footnote-error-backlink`
-  - message span: `footnote-error-message`
-- `duplicates.policy` has no callback hook yet; diagnostics are available at `env.footnoteHereDiagnostics.duplicateDefinitions` when policy is `warn`.
-- `docId` encoding cache must invalidate when `env.docId` changes on a reused `env` object.
-- Renderer rules should tolerate missing `env` (for example, inline-only renders) and treat missing notes as empty to avoid crashes.
-- `footnote_anchor_name` overrides must keep note reference `href` and note container `id` aligned; add regression tests when touching note-id generation.
-- Do not register the plugin twice on the same markdown-it instance; setup should throw before duplicate block/inline/core rules can be added.
+- Validate options before marking the instance as installed. Removed keys take precedence over unknown keys in the same object. Keep migration errors for removed names and reject attempts to register twice before adding any more rules. A failed validation must allow a corrected first registration.
+- Use a fresh markdown-it instance for different options. Keep the `docId` memo, suffix tables, and locale cache private to the installed instance.
+- When adding an option, update `README.md`, add fixtures under `test/`, and register them in the `fixtures` list in `test/test.js`.
+
+### References and backlinks
+
+Both `references` and `backlinks` have independent `footnote` and `endnote` settings. Preserve their distinct defaults when an option is omitted or only part of a group is supplied.
+
+- `references.<kind>.prefix` precedes the number in references, leading note labels, and trailing backlink aria-labels. It defaults to `''` for footnotes and `'E'` for endnotes. `brackets.open`, `brackets.close`, and `wrapInSup` in this group affect the reference in the text.
+- `backlinks.<kind>.brackets.open` and `.close` wrap the leading label. `content` and `ariaLabelPrefix` apply to trailing links.
+- `position` accepts `before`, `after`, `both`, or `none`. Footnotes default to `before` and endnotes to `after`. Keep a visible, unlinked leading label for `after`, `none`, and all unreferenced definitions. Omit every backlink when the definition has no visible reference.
+- `backlinks.<kind>.duplicates` selects the return targets at each enabled position. Footnotes default to `first` and endnotes to `all`. Repeated references always have unique IDs and matching backlink targets. Even `first` links to the suffixed first ID.
+- `duplicateMarker` selects `alpha` (default) or `numeric`. Keep separate suffix caches for the two formats. Show suffixes on references and leading links only for multiple references with `all` and a leading backlink. For trailing links to multiple targets, include the suffix in each enabled aria-label and show it in the link only with `trailingLabel: 'marker'`. The default is `none` for footnotes and `marker` for endnotes.
+
+### Endnotes and localization
+
+- `endnotes.prefix` classifies source labels. It defaults to `'en-'`, and `''` disables endnotes. DOM IDs and classes always use `fn` or `en`, independently of the source and display prefixes.
+- `endnotes.section` omits empty `id` and `className` values. A nonempty `label` becomes an aria-label by default or a heading with `useHeading: true`. Normalize `headingLevel` to an integer from 1 through 6, falling back to 2.
+- For `backlinks.<kind>.ariaLabelPrefix` and `endnotes.section.label`, `null` and `undefined` select automatic text. Explicit strings including `''` bypass locale lookup for that field. Resolve the locale only when an automatic value is actually rendered.
+- In `locales/index.js`, stop at the first supported locale from `env.locale`, `env.preferredLocales[0]`, `env.lang`, `env.language`, `env.preferredLanguage`, and `env.preferredLanguages[0]`. Fall back to English. Only own catalog keys identify supported locales.
+- Reuse the bounded locale cache and attach the resolved runtime privately to the current core state. Keep it off `env`. Cache section markup and create fresh tokens per document. Reparse or call `md.render(src, env)` after changing the locale or `docId`. Rendering the old tokens again leaves HTML generated during core processing unchanged.
+
+## Rule order and state ownership
+
+1. `footnote_reset` runs before `block` and clears plugin-owned note and diagnostic state on a reused `env`. Preserve unrelated host state.
+2. `footnote_def` runs before `reference`. Register definitions in `env.footnotes` or `env.endnotes` in definition order. For duplicate definitions, `duplicates.policy` defaults to `warn`. Both `warn` and `ignore` keep the first definition. Tokenize the duplicate body to advance the block parser, discard its tokens, and restore plugin-owned state so nested definitions cannot leak. `strict` throws.
+3. `footnote_ref` runs after `image`. Resolve the label against the same kind used during block parsing. Advance the cursor on a successful silent match. Only a real match increments the count and emits a token with `id`, `isEndnote`, and `refOrdinal`.
+4. `footnote_image_alt` runs in `inline.ruler2`. Image descriptions share the parent environment. Restore literal markers in alt text, correct the shared counts, and adjust subsequent ordinals in that inline block. Check nested images and the next paragraph.
+5. `footnote_anchor` runs after core `inline`. Validate stored opening and closing indexes against the live tokens. Fall back to a balanced scan if an earlier rule shifted them. Insert leading labels and any trailing links from `createAfterBackLinkToken` in the first and last paragraphs. If the corresponding edge is a list, heading, fence, blockquote, or empty, insert a standalone paragraph with the appropriate level and map.
+   - Group insertions by original index. Both paragraphs of an empty note can share one position. Preserve their order with one splice at a single site or one backward expansion for multiple sites. Preserve the token array object and leave the unaffected prefix untouched.
+6. `footnote_error_style` injects one style block only when `duplicates.injectStyle` is enabled and warnings exist. Under `warn`, expose `env.footnoteHereDiagnostics.duplicateDefinitions` and use the classes `footnote-error`, `footnote-error-backlink`, and `footnote-error-message` for the block, link, and message respectively. Escape `duplicates.message`. There is no callback hook.
+7. `endnotes_move` validates note pairs and collects endnotes by ID before changing the token array. Abort the move for malformed pairs, duplicate or invalid IDs, or missing endnotes. Compact the gaps between outer ranges and append nested endnotes as separate list items in note-number order. Keep section attributes in the order `aria-label`, `id`, `class`, `role`.
+
+## Rendering and IDs
+
+- `installRenderers` installs `footnote_ref`, `footnote_open`, `footnote_close`, `footnote_anchor`, and `footnote_anchor_name`. Keep the reference href and note container ID aligned when a host replaces, wraps, or removes the anchor-name rule. Pass the original renderer options to overrides.
+- URL-encode `env.docId` consistently for note and reference IDs. Reuse the encoded value within a reference and invalidate the memo when the raw value changes. Rendering without `env` must tolerate missing note counts. Repeated rendering of the same tokens must preserve reference ordinals.
+
+## Tests and packaging
+
+- Run `npm test`. Keep alternating `[Markdown]` and `[HTML]` blocks in fixtures. Missing files, empty suites, malformed pairs, and output mismatches must fail the test run.
+- Use `check(name, assertions)` in `test/test.js` for direct checks of option interactions, escaping, strict mode, style count, environment reuse, renderer overrides, and non-paragraph note edges. For link changes, verify visible labels and that every generated backlink targets an emitted ID. Exercise different footnote and endnote settings in the same document.
+- For markdown-it upgrades, compare ordinary reference links, image alt text, linkify boundaries, entities, and table handling against plain markdown-it at the token and environment level.
+- Keep scanner assertions in `test/note-grammar.js`. Use UTF-16 code-unit offsets and return `null` for invalid inputs or non-matches. Labels stop at the first `]` without escape processing. Reject U+0000 through U+0020 and preserve acceptance of U+007F, U+0085, U+00A0, and U+3000.
+- Exercise the packed root entry and every documented scanner export through the installed subpath in `test/package-boundary.js`. Audit existing deep imports before introducing an `exports` map.
+- For performance work, `npm run bench` gives fixed-corpus median render times. Measure the affected rule separately when comparing token edits. Include a single early insertion with a long tail and a dense set of sibling notes.
+- While the package is pre-1.0, treat a new public subpath or other backward-compatible public API as a minor release unless the project adopts another policy. Keep `package.json` and tracked lockfile root versions aligned. This repository ignores `package-lock.json`. Leave it untracked.

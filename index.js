@@ -45,28 +45,14 @@ const REMOVED_BACKLINK_ROOT_OPTION_HINTS = {
   trailingLabel: 'Use backlinks.footnote.trailingLabel and backlinks.endnote.trailingLabel.',
   ariaLabelPrefix: 'Use backlinks.footnote.ariaLabelPrefix and backlinks.endnote.ariaLabelPrefix.',
 }
-const DEFAULT_ENDNOTE_BACKLINK_OVERRIDES = {
-  position: 'after',
-  duplicates: 'all',
-  trailingLabel: 'marker',
+const BACKLINK_DEFAULTS = {
+  footnote: { position: 'before', duplicates: 'first', trailingLabel: 'none' },
+  endnote: { position: 'after', duplicates: 'all', trailingLabel: 'marker' },
 }
 
 const getRefIdBase = (noteDomPrefix, docIdPart) => {
   if (!docIdPart) return `${noteDomPrefix}-ref`
   return `${noteDomPrefix}${docIdPart}ref`
-}
-
-const render_footnote_anchor_name = (tokens, idx, env, getDocIdPart) => {
-  const n = tokens[idx].meta.id + 1
-  return getDocIdPart(env) + n
-}
-
-const renderAnchorName = (tokens, idx, options, env, slf, getDocIdPart) => {
-  const rule = slf && slf.rules && slf.rules.footnote_anchor_name
-  if (typeof rule === 'function') {
-    return rule(tokens, idx, options, env, slf)
-  }
-  return render_footnote_anchor_name(tokens, idx, env, getDocIdPart)
 }
 
 const isEndnoteLabel = (label, endnotesPrefix) => {
@@ -102,68 +88,11 @@ const restorePluginEnv = (env, snapshot) => {
   else delete env.footnoteHereDiagnostics
 }
 
-const isObjectRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const hasOwn = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key)
+const EMPTY_OPTIONS = Object.freeze(Object.create(null))
 
-const toOptionString = (value, fallback = '') => {
-  if (value === null || value === undefined) return fallback
-  return String(value)
-}
+const toOptionString = (value, fallback = '') => value == null ? fallback : String(value)
 
-const toLocaleAwareOptionString = (value, fallback = null) => {
-  if (value === undefined) return fallback
-  if (value === null) return null
-  return String(value)
-}
-
-const normalizeBoolean = (value, fallback) => {
-  if (typeof value === 'boolean') return value
-  return fallback
-}
-
-const createDefaultReferenceKind = (prefix) => ({
-  prefix,
-  brackets: { open: '[', close: ']' },
-  wrapInSup: false,
-})
-
-const createDefaultBacklinkKind = (overrides) => ({
-  position: 'before',
-  duplicates: 'first',
-  brackets: { open: '[', close: ']' },
-  content: '↩',
-  duplicateMarker: 'alpha',
-  trailingLabel: 'none',
-  ariaLabelPrefix: null,
-  ...overrides,
-})
-
-const createDefaultReferences = () => ({
-  footnote: createDefaultReferenceKind(''),
-  endnote: createDefaultReferenceKind('E'),
-})
-
-const createDefaultBacklinks = () => ({
-  footnote: createDefaultBacklinkKind(),
-  endnote: createDefaultBacklinkKind(DEFAULT_ENDNOTE_BACKLINK_OVERRIDES),
-})
-
-const createDefaultEndnotes = () => ({
-  prefix: 'en-',
-  section: {
-    id: 'endnotes',
-    className: '',
-    label: null,
-    useHeading: false,
-    headingLevel: 2,
-  },
-})
-
-const createDefaultDuplicates = () => ({
-  policy: 'warn',
-  message: DEFAULT_DUPLICATE_DEFINITION_MESSAGE,
-  injectStyle: false,
-})
+const localeOption = (obj, key) => Object.hasOwn(obj, key) ? toOptionString(obj[key], null) : null
 
 const encodeUrlComponent = (value) => {
   try {
@@ -196,166 +125,109 @@ const normalizeDuplicateDefinitionPolicy = (policy) => {
   return 'warn'
 }
 
-const normalizeBacklinkPosition = (position, fallback = 'before') => {
-  if (position === 'before' || position === 'after' || position === 'both' || position === 'none') {
-    return position
-  }
-  return fallback
-}
-
-const normalizeBacklinkDuplicates = (duplicates, fallback = 'first') => {
-  if (duplicates === 'all' || duplicates === 'first') return duplicates
-  return fallback
-}
-
-const normalizeBacklinkDuplicateMarker = (marker, fallback = 'alpha') => {
-  if (marker === 'numeric' || marker === 'alpha') return marker
-  return fallback
-}
-
-const normalizeBacklinkTrailingLabel = (label, fallback = 'none') => {
-  if (label === 'marker' || label === 'none') return label
-  return fallback
-}
-
 const normalizeHeadingLevel = (value) => {
   const n = Number(value)
   if (!Number.isInteger(n) || n < 1 || n > 6) return 2
   return n
 }
 
-const ensureOptionObject = (value, path) => {
-  if (value === undefined || value === null) return null
-  if (!isObjectRecord(value)) {
-    throw new Error(`[markdown-it-footnote-here] Option "${path}" must be an object.`)
+const readOptions = (value, path, allowedKeys, removedKeys) => {
+  if (value == null) return EMPTY_OPTIONS
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`[markdown-it-footnote-here] Option "${path || 'options'}" must be an object.`)
+  }
+  // Removed keys take precedence over unknown keys, regardless of input order.
+  let unknown
+  for (const key of Object.keys(value)) {
+    if (allowedKeys.has(key)) continue
+    if (removedKeys && Object.hasOwn(removedKeys, key)) {
+      const name = path ? `${path}.${key}` : key
+      throw new Error(`[markdown-it-footnote-here] Option "${name}" has been removed. ${removedKeys[key]}`)
+    }
+    unknown ??= key
+  }
+  if (unknown !== undefined) {
+    const name = path ? `${path}.${unknown}` : unknown
+    throw new Error(`[markdown-it-footnote-here] Unknown option "${name}".`)
   }
   return value
 }
 
-const assertAllowedKeys = (obj, allowedKeys, path) => {
-  for (const key of Object.keys(obj)) {
-    if (!allowedKeys.has(key)) {
-      const optionPath = path ? `${path}.${key}` : key
-      throw new Error(`[markdown-it-footnote-here] Unknown option "${optionPath}".`)
-    }
+const normalizeBrackets = (value, path) => {
+  const obj = readOptions(value, path, BRACKET_KEYS)
+  return {
+    open: toOptionString(obj.open, '['),
+    close: toOptionString(obj.close, ']'),
   }
-}
-
-const assertRemovedOptionKeys = (obj, removedMap, path = '') => {
-  for (const key of Object.keys(obj)) {
-    if (!removedMap[key]) continue
-    const optionPath = path ? `${path}.${key}` : key
-    throw new Error(`[markdown-it-footnote-here] Option "${optionPath}" has been removed. ${removedMap[key]}`)
-  }
-}
-
-const normalizeBrackets = (value, path, fallback) => {
-  const normalized = {
-    open: fallback.open,
-    close: fallback.close,
-  }
-  const obj = ensureOptionObject(value, path)
-  if (!obj) return normalized
-  assertAllowedKeys(obj, BRACKET_KEYS, path)
-  normalized.open = toOptionString(obj.open, normalized.open)
-  normalized.close = toOptionString(obj.close, normalized.close)
-  return normalized
 }
 
 const normalizeReferenceKind = (value, path, defaultPrefix) => {
-  const normalized = createDefaultReferenceKind(defaultPrefix)
-  const obj = ensureOptionObject(value, path)
-  if (!obj) return normalized
-  assertAllowedKeys(obj, REFERENCE_KIND_KEYS, path)
-  normalized.prefix = toOptionString(obj.prefix, normalized.prefix)
-  normalized.brackets = normalizeBrackets(obj.brackets, `${path}.brackets`, normalized.brackets)
-  normalized.wrapInSup = normalizeBoolean(obj.wrapInSup, normalized.wrapInSup)
-  return normalized
+  const obj = readOptions(value, path, REFERENCE_KIND_KEYS)
+  return {
+    prefix: toOptionString(obj.prefix, defaultPrefix),
+    brackets: normalizeBrackets(obj.brackets, `${path}.brackets`),
+    wrapInSup: obj.wrapInSup === true,
+  }
 }
 
-const normalizeBacklinkKind = (value, path, overrides) => {
-  const normalized = createDefaultBacklinkKind(overrides)
-  const obj = ensureOptionObject(value, path)
-  if (!obj) return normalized
-  assertAllowedKeys(obj, BACKLINK_KIND_KEYS, path)
-  if (obj.position !== undefined) {
-    normalized.position = normalizeBacklinkPosition(obj.position, normalized.position)
+const normalizeBacklinkKind = (value, kind) => {
+  const path = `backlinks.${kind}`
+  const defaults = BACKLINK_DEFAULTS[kind]
+  const obj = readOptions(value, path, BACKLINK_KIND_KEYS)
+  const { position, duplicates, trailingLabel } = obj
+  return {
+    position: ['before', 'after', 'both', 'none'].includes(position) ? position : defaults.position,
+    duplicates: duplicates === 'all' || duplicates === 'first' ? duplicates : defaults.duplicates,
+    brackets: normalizeBrackets(obj.brackets, `${path}.brackets`),
+    content: toOptionString(obj.content, '↩'),
+    duplicateMarker: obj.duplicateMarker === 'numeric' ? 'numeric' : 'alpha',
+    trailingLabel: trailingLabel === 'marker' || trailingLabel === 'none' ? trailingLabel : defaults.trailingLabel,
+    ariaLabelPrefix: localeOption(obj, 'ariaLabelPrefix'),
   }
-  if (obj.duplicates !== undefined) {
-    normalized.duplicates = normalizeBacklinkDuplicates(obj.duplicates, normalized.duplicates)
-  }
-  normalized.brackets = normalizeBrackets(obj.brackets, `${path}.brackets`, normalized.brackets)
-  normalized.content = toOptionString(obj.content, normalized.content)
-  if (obj.duplicateMarker !== undefined) {
-    normalized.duplicateMarker = normalizeBacklinkDuplicateMarker(obj.duplicateMarker, normalized.duplicateMarker)
-  }
-  if (obj.trailingLabel !== undefined) {
-    normalized.trailingLabel = normalizeBacklinkTrailingLabel(obj.trailingLabel, normalized.trailingLabel)
-  }
-  if (hasOwn(obj, 'ariaLabelPrefix')) {
-    normalized.ariaLabelPrefix = toLocaleAwareOptionString(obj.ariaLabelPrefix, normalized.ariaLabelPrefix)
-  }
-  return normalized
 }
 
 const normalizeReferences = (value) => {
-  const normalized = createDefaultReferences()
-  const obj = ensureOptionObject(value, 'references')
-  if (!obj) return normalized
-  assertAllowedKeys(obj, NOTE_KIND_KEYS, 'references')
-  normalized.footnote = normalizeReferenceKind(obj.footnote, 'references.footnote', normalized.footnote.prefix)
-  normalized.endnote = normalizeReferenceKind(obj.endnote, 'references.endnote', normalized.endnote.prefix)
-  return normalized
+  const obj = readOptions(value, 'references', NOTE_KIND_KEYS)
+  return {
+    footnote: normalizeReferenceKind(obj.footnote, 'references.footnote', ''),
+    endnote: normalizeReferenceKind(obj.endnote, 'references.endnote', 'E'),
+  }
 }
 
 const normalizeBacklinks = (value) => {
-  const normalized = createDefaultBacklinks()
-  const obj = ensureOptionObject(value, 'backlinks')
-  if (!obj) return normalized
-  assertRemovedOptionKeys(obj, REMOVED_BACKLINK_ROOT_OPTION_HINTS, 'backlinks')
-  assertAllowedKeys(obj, NOTE_KIND_KEYS, 'backlinks')
-  normalized.footnote = normalizeBacklinkKind(obj.footnote, 'backlinks.footnote')
-  normalized.endnote = normalizeBacklinkKind(obj.endnote, 'backlinks.endnote', DEFAULT_ENDNOTE_BACKLINK_OVERRIDES)
-  return normalized
+  const obj = readOptions(value, 'backlinks', NOTE_KIND_KEYS, REMOVED_BACKLINK_ROOT_OPTION_HINTS)
+  return {
+    footnote: normalizeBacklinkKind(obj.footnote, 'footnote'),
+    endnote: normalizeBacklinkKind(obj.endnote, 'endnote'),
+  }
 }
 
 const normalizeEndnotes = (value) => {
-  const normalized = createDefaultEndnotes()
-  const obj = ensureOptionObject(value, 'endnotes')
-  if (!obj) return normalized
-  assertAllowedKeys(obj, ENDNOTES_KEYS, 'endnotes')
-  normalized.prefix = toOptionString(obj.prefix, normalized.prefix)
-  const section = ensureOptionObject(obj.section, 'endnotes.section')
-  if (section) {
-    assertAllowedKeys(section, ENDNOTE_SECTION_KEYS, 'endnotes.section')
-    normalized.section.id = toOptionString(section.id, normalized.section.id)
-    normalized.section.className = toOptionString(section.className, normalized.section.className)
-    if (hasOwn(section, 'label')) {
-      normalized.section.label = toLocaleAwareOptionString(section.label, normalized.section.label)
-    }
-    normalized.section.useHeading = normalizeBoolean(section.useHeading, normalized.section.useHeading)
-    if (section.headingLevel !== undefined) {
-      normalized.section.headingLevel = normalizeHeadingLevel(section.headingLevel)
-    }
+  const obj = readOptions(value, 'endnotes', ENDNOTES_KEYS)
+  const section = readOptions(obj.section, 'endnotes.section', ENDNOTE_SECTION_KEYS)
+  return {
+    prefix: toOptionString(obj.prefix, 'en-'),
+    section: {
+      id: toOptionString(section.id, 'endnotes'),
+      className: toOptionString(section.className),
+      label: localeOption(section, 'label'),
+      useHeading: section.useHeading === true,
+      headingLevel: normalizeHeadingLevel(section.headingLevel),
+    },
   }
-  return normalized
 }
 
 const normalizeDuplicates = (value) => {
-  const normalized = createDefaultDuplicates()
-  const obj = ensureOptionObject(value, 'duplicates')
-  if (!obj) return normalized
-  assertAllowedKeys(obj, DUPLICATE_KEYS, 'duplicates')
-  normalized.policy = normalizeDuplicateDefinitionPolicy(obj.policy)
-  normalized.message = toOptionString(obj.message, normalized.message)
-  normalized.injectStyle = normalizeBoolean(obj.injectStyle, normalized.injectStyle)
-  return normalized
+  const obj = readOptions(value, 'duplicates', DUPLICATE_KEYS)
+  return {
+    policy: normalizeDuplicateDefinitionPolicy(obj.policy),
+    message: toOptionString(obj.message, DEFAULT_DUPLICATE_DEFINITION_MESSAGE),
+    injectStyle: obj.injectStyle === true,
+  }
 }
 
 const normalizeOptions = (value) => {
-  const option = ensureOptionObject(value, 'options') || {}
-  assertRemovedOptionKeys(option, REMOVED_TOP_LEVEL_OPTION_HINTS)
-  assertAllowedKeys(option, ROOT_OPTION_KEYS, '')
+  const option = readOptions(value, '', ROOT_OPTION_KEYS, REMOVED_TOP_LEVEL_OPTION_HINTS)
   return {
     references: normalizeReferences(option.references),
     backlinks: normalizeBacklinks(option.backlinks),
@@ -364,78 +236,33 @@ const normalizeOptions = (value) => {
   }
 }
 
-const buildBacklinkRuntime = (backlinks) => {
-  const hasBefore = backlinks.position === 'before' || backlinks.position === 'both'
-  const hasAfter = backlinks.position === 'after' || backlinks.position === 'both'
-  const showDuplicateRefLabel = backlinks.duplicates === 'all' && hasBefore
-  return {
-    hasBefore,
-    hasAfter,
-    showDuplicateRefLabel,
-    showAllBacklinks: backlinks.duplicates === 'all',
+const formatRefSuffix = (kind, index) => {
+  const cache = kind.suffixCache
+  if (cache[index]) return cache[index]
+
+  let marker = ''
+  if (kind.duplicateMarkerIsNumeric) {
+    marker = String(index)
+  } else {
+    let n = index
+    while (n > 0) {
+      n--
+      marker = String.fromCharCode(97 + (n % 26)) + marker
+      n = Math.floor(n / 26)
+    }
   }
+  cache[index] = marker
+  return marker
 }
 
-const buildSafeOptions = (escapeHtml, options) => {
-  const escapeOption = (value) => escapeHtml(toOptionString(value))
-  const escapeLocaleAwareOption = (value) => value === null ? null : escapeHtml(toOptionString(value))
-
-  return {
-    references: {
-      footnote: {
-        prefix: escapeOption(options.references.footnote.prefix),
-        brackets: {
-          open: escapeOption(options.references.footnote.brackets.open),
-          close: escapeOption(options.references.footnote.brackets.close),
-        },
-      },
-      endnote: {
-        prefix: escapeOption(options.references.endnote.prefix),
-        brackets: {
-          open: escapeOption(options.references.endnote.brackets.open),
-          close: escapeOption(options.references.endnote.brackets.close),
-        },
-      },
-    },
-    backlinks: {
-      footnote: {
-        brackets: {
-          open: escapeOption(options.backlinks.footnote.brackets.open),
-          close: escapeOption(options.backlinks.footnote.brackets.close),
-        },
-        content: escapeOption(options.backlinks.footnote.content),
-        ariaLabelPrefix: escapeLocaleAwareOption(options.backlinks.footnote.ariaLabelPrefix),
-      },
-      endnote: {
-        brackets: {
-          open: escapeOption(options.backlinks.endnote.brackets.open),
-          close: escapeOption(options.backlinks.endnote.brackets.close),
-        },
-        content: escapeOption(options.backlinks.endnote.content),
-        ariaLabelPrefix: escapeLocaleAwareOption(options.backlinks.endnote.ariaLabelPrefix),
-      },
-    },
-    endnotes: {
-      section: {
-        id: escapeOption(options.endnotes.section.id),
-        className: escapeOption(options.endnotes.section.className),
-        label: escapeLocaleAwareOption(options.endnotes.section.label),
-      },
-    },
-    duplicates: {
-      message: escapeOption(options.duplicates.message),
-    },
-  }
-}
-
-const buildKindRuntime = (kindName, options, safeOptions) => {
+const buildKindRuntime = (kindName, options, escapeHtml, suffixCaches) => {
   const isEndnote = kindName === 'endnote'
   const noteDomPrefix = isEndnote ? ENDNOTE_DOM_PREFIX : FOOTNOTE_DOM_PREFIX
   const references = options.references[kindName]
   const backlinks = options.backlinks[kindName]
-  const safeReferences = safeOptions.references[kindName]
-  const safeBacklinks = safeOptions.backlinks[kindName]
-  const backlinkRuntime = buildBacklinkRuntime(backlinks)
+  const prefix = escapeHtml(references.prefix)
+  const hasBefore = backlinks.position === 'before' || backlinks.position === 'both'
+  const showAllBacklinks = backlinks.duplicates === 'all'
 
   return {
     isEndnote,
@@ -446,17 +273,36 @@ const buildKindRuntime = (kindName, options, safeOptions) => {
     noteBacklinkClass: `${noteDomPrefix}-backlink`,
     noteBacklinkErrorClass: `${noteDomPrefix}-backlink footnote-error-backlink`,
     noteLabelClass: `${noteDomPrefix}-label`,
-    referencePrefix: safeReferences.prefix,
-    referenceLabelOpen: safeReferences.brackets.open,
-    referenceLabelClose: safeReferences.brackets.close,
+    referencePrefix: prefix,
+    referenceLabelStart: escapeHtml(references.brackets.open) + prefix,
+    referenceLabelClose: escapeHtml(references.brackets.close),
     wrapReferenceInSup: references.wrapInSup,
-    backlinkLabelOpen: safeBacklinks.brackets.open,
-    backlinkLabelClose: safeBacklinks.brackets.close,
-    backlinkContent: safeBacklinks.content,
+    backlinkLabelStart: escapeHtml(backlinks.brackets.open) + prefix,
+    backlinkLabelClose: escapeHtml(backlinks.brackets.close),
+    backlinkContent: escapeHtml(backlinks.content),
+    ariaLabelPrefix: backlinks.ariaLabelPrefix === null ? null : escapeHtml(backlinks.ariaLabelPrefix),
+    suffixCache: suffixCaches[backlinks.duplicateMarker],
     duplicateMarkerIsNumeric: backlinks.duplicateMarker === 'numeric',
     showTrailingBacklinkMarker: backlinks.trailingLabel === 'marker',
-    ...backlinkRuntime,
+    hasBefore,
+    hasAfter: backlinks.position === 'after' || backlinks.position === 'both',
+    showAllBacklinks,
+    showDuplicateRefLabel: hasBefore && showAllBacklinks,
   }
+}
+
+const buildEndnotesSectionOpen = (section, sectionLabel, escapeHtml) => {
+  const label = escapeHtml(sectionLabel)
+  let html = '<section'
+  if (!section.useHeading && label) html += ` aria-label="${label}"`
+  if (section.id) html += ` id="${escapeHtml(section.id)}"`
+  if (section.className) html += ` class="${escapeHtml(section.className)}"`
+  html += ' role="doc-endnotes">\n'
+  if (section.useHeading && label) {
+    const tag = `h${section.headingLevel}`
+    html += `<${tag}>${label}</${tag}>\n`
+  }
+  return html + '<ol>\n'
 }
 
 const getKindRuntime = (kinds, isEndnote) => {
@@ -470,120 +316,102 @@ const createSpaceToken = (state, level) => {
   return token
 }
 
-const render_footnote_ref = (tokens, idx, options, env, slf, getDocIdPart, formatRefSuffix, kinds) => {
-  const token = tokens[idx]
-  const kind = getKindRuntime(kinds, token.meta.isEndnote)
-  const id = token.meta.id
-  const n = id + 1
-  const notes = env && env[kind.notesEnvKey]
-  const docIdPart = getDocIdPart(env)
-  const noteAnchorName = renderAnchorName(tokens, idx, options, env, slf, getDocIdPart)
-  const refIdBase = getRefIdBase(kind.noteDomPrefix, docIdPart)
-  const totalCounts = notes && notes.totalCounts ? notes.totalCounts[id] || 0 : 0
-  let suffix = ''
-  let label = `${kind.referenceLabelOpen}${kind.referencePrefix}${n}${kind.referenceLabelClose}`
-  if (totalCounts > 1) {
-    const refOrdinal = token.meta.refOrdinal || 1
-    suffix = '-' + formatRefSuffix(refOrdinal, kind.duplicateMarkerIsNumeric)
-    if (kind.showDuplicateRefLabel) {
-      label = `${kind.referenceLabelOpen}${kind.referencePrefix}${n}${suffix}${kind.referenceLabelClose}`
+const installRenderers = (rules, kinds, getDocIdPart, duplicateMessageHtml) => {
+  const defaultAnchorName = (tokens, idx, docIdPart) => docIdPart + (tokens[idx].meta.id + 1)
+  const render_footnote_anchor_name = (tokens, idx, _options, env) => defaultAnchorName(tokens, idx, getDocIdPart(env))
+  rules.footnote_anchor_name = render_footnote_anchor_name
+
+  const renderAnchorName = (tokens, idx, options, env, slf, docIdPart) => {
+    const rule = slf?.rules?.footnote_anchor_name
+    if (typeof rule === 'function' && rule !== render_footnote_anchor_name) {
+      return rule(tokens, idx, options, env, slf)
     }
+    return defaultAnchorName(tokens, idx, docIdPart ?? getDocIdPart(env))
   }
-  let refHtml = `<a href="#${kind.noteDomPrefix}${noteAnchorName}" id="${refIdBase}${n}${suffix}" class="${kind.noteRefClass}" role="doc-noteref">${label}</a>`
-  if (kind.wrapReferenceInSup) {
-    refHtml = `<sup class="${kind.noteRefWrapperClass}">${refHtml}</sup>`
-  }
-  return refHtml
-}
 
-const render_footnote_open = (tokens, idx, options, env, slf, getDocIdPart, kinds) => {
-  const kind = getKindRuntime(kinds, tokens[idx].meta.isEndnote)
-  const id = renderAnchorName(tokens, idx, options, env, slf, getDocIdPart)
-  const noteId = tokens[idx].meta.id
-  const notes = env && env[kind.notesEnvKey]
-  const hasDuplicate = !!(notes && notes.duplicateCounts && notes.duplicateCounts[noteId] > 0)
-  if (kind.isEndnote) {
-    if (hasDuplicate) return `<li id="${kind.noteDomPrefix}${id}" class="footnote-error">\n`
-    return `<li id="${kind.noteDomPrefix}${id}">\n`
-  }
-  let className = kind.noteDomPrefix
-  if (hasDuplicate) className += ' footnote-error'
-  return `<aside id="${kind.noteDomPrefix}${id}" class="${className}" role="doc-footnote">\n`
-}
-
-const render_footnote_close = (tokens, idx) => {
-  if (tokens[idx].meta.isEndnote) return '</li>\n'
-  return '</aside>\n'
-}
-
-const render_footnote_anchor = (tokens, idx, env, getDocIdPart, formatRefSuffix, duplicateMessageHtml, kinds) => {
-  const token = tokens[idx]
-  const kind = getKindRuntime(kinds, token.meta.isEndnote)
-  const idNum = token.meta.id
-  const n = idNum + 1
-  const hasDuplicate = !!token.meta.hasDuplicateDefinition
-  const notes = env && env[kind.notesEnvKey]
-  const count = notes && notes.totalCounts ? notes.totalCounts[idNum] || 0 : 0
-  const refIdBase = getRefIdBase(kind.noteDomPrefix, getDocIdPart(env))
-  const backlinkClass = hasDuplicate ? kind.noteBacklinkErrorClass : kind.noteBacklinkClass
-  const duplicateMessage = hasDuplicate ? duplicateMessageHtml : ''
-  const plainLabel = `<span class="${kind.noteLabelClass}">${kind.backlinkLabelOpen}${kind.referencePrefix}${n}${kind.backlinkLabelClose}</span>`
-
-  if (kind.showDuplicateRefLabel && count > 1) {
-    let links = ''
-    for (let i = 1; i <= count; i++) {
-      const suffix = '-' + formatRefSuffix(i, kind.duplicateMarkerIsNumeric)
-      links += `<a href="#${refIdBase}${n}${suffix}" class="${backlinkClass}" role="doc-backlink">${kind.backlinkLabelOpen}${kind.referencePrefix}${n}${suffix}${kind.backlinkLabelClose}</a>`
+  rules.footnote_ref = function render_footnote_ref(tokens, idx, options, env, slf) {
+    const token = tokens[idx]
+    const kind = getKindRuntime(kinds, token.meta.isEndnote)
+    const id = token.meta.id
+    const n = id + 1
+    const notes = env?.[kind.notesEnvKey]
+    const docIdPart = getDocIdPart(env)
+    const noteAnchorName = renderAnchorName(tokens, idx, options, env, slf, docIdPart)
+    const refIdBase = getRefIdBase(kind.noteDomPrefix, docIdPart)
+    const repeated = notes?.totalCounts?.[id] > 1
+    const suffix = repeated ? '-' + formatRefSuffix(kind, token.meta.refOrdinal || 1) : ''
+    const label = `${kind.referenceLabelStart}${n}${kind.showDuplicateRefLabel ? suffix : ''}${kind.referenceLabelClose}`
+    let refHtml = `<a href="#${kind.noteDomPrefix}${noteAnchorName}" id="${refIdBase}${n}${suffix}" class="${kind.noteRefClass}" role="doc-noteref">${label}</a>`
+    if (kind.wrapReferenceInSup) {
+      refHtml = `<sup class="${kind.noteRefWrapperClass}">${refHtml}</sup>`
     }
-    if (duplicateMessage) return `${links} ${duplicateMessage}`
-    return links
+    return refHtml
   }
 
-  if (count <= 0 || !kind.hasBefore) {
-    if (duplicateMessage) return `${plainLabel} ${duplicateMessage}`
-    return plainLabel
+  rules.footnote_open = function render_footnote_open(tokens, idx, options, env, slf) {
+    const kind = getKindRuntime(kinds, tokens[idx].meta.isEndnote)
+    const id = renderAnchorName(tokens, idx, options, env, slf)
+    const noteId = tokens[idx].meta.id
+    const notes = env?.[kind.notesEnvKey]
+    const hasDuplicate = notes?.duplicateCounts?.[noteId] > 0
+    if (kind.isEndnote) {
+      if (hasDuplicate) return `<li id="${kind.noteDomPrefix}${id}" class="footnote-error">\n`
+      return `<li id="${kind.noteDomPrefix}${id}">\n`
+    }
+    let className = kind.noteDomPrefix
+    if (hasDuplicate) className += ' footnote-error'
+    return `<aside id="${kind.noteDomPrefix}${id}" class="${className}" role="doc-footnote">\n`
   }
 
-  if (count > 1) {
-    const firstSuffix = '-' + formatRefSuffix(1, kind.duplicateMarkerIsNumeric)
-    const link = `<a href="#${refIdBase}${n}${firstSuffix}" class="${backlinkClass}" role="doc-backlink">${kind.backlinkLabelOpen}${kind.referencePrefix}${n}${kind.backlinkLabelClose}</a>`
-    if (duplicateMessage) return `${link} ${duplicateMessage}`
-    return link
+  rules.footnote_close = function render_footnote_close(tokens, idx) {
+    if (tokens[idx].meta.isEndnote) return '</li>\n'
+    return '</aside>\n'
   }
 
-  const link = `<a href="#${refIdBase}${n}" class="${backlinkClass}" role="doc-backlink">${kind.backlinkLabelOpen}${kind.referencePrefix}${n}${kind.backlinkLabelClose}</a>`
-  if (duplicateMessage) return `${link} ${duplicateMessage}`
-  return link
+  rules.footnote_anchor = function render_footnote_anchor(tokens, idx, _options, env) {
+    const token = tokens[idx]
+    const kind = getKindRuntime(kinds, token.meta.isEndnote)
+    const idNum = token.meta.id
+    const n = idNum + 1
+    const hasDuplicate = !!token.meta.hasDuplicateDefinition
+    const notes = env?.[kind.notesEnvKey]
+    const count = notes?.totalCounts?.[idNum] || 0
+    const labelStart = kind.backlinkLabelStart + n
+    let html = ''
+
+    if (!kind.hasBefore || !count) {
+      html = `<span class="${kind.noteLabelClass}">${labelStart}${kind.backlinkLabelClose}</span>`
+    } else {
+      const target = getRefIdBase(kind.noteDomPrefix, getDocIdPart(env)) + n
+      const backlinkClass = hasDuplicate ? kind.noteBacklinkErrorClass : kind.noteBacklinkClass
+      const limit = kind.showAllBacklinks ? count : 1
+      for (let i = 1; i <= limit; i++) {
+        const suffix = count > 1 ? '-' + formatRefSuffix(kind, i) : ''
+        const label = labelStart + (kind.showAllBacklinks ? suffix : '') + kind.backlinkLabelClose
+        html += `<a href="#${target}${suffix}" class="${backlinkClass}" role="doc-backlink">${label}</a>`
+      }
+    }
+    return hasDuplicate ? `${html} ${duplicateMessageHtml}` : html
+  }
 }
 
-const createAfterBackLinkToken = (state, count, n, kind, hasDuplicate, getDocIdPart, formatRefSuffix, localeRuntime) => {
-  const refIdBase = getRefIdBase(kind.noteDomPrefix, getDocIdPart(state.env))
+const createAfterBackLinkToken = (state, count, n, kind, hasDuplicate, getDocIdPart, ariaPrefix) => {
+  const target = getRefIdBase(kind.noteDomPrefix, getDocIdPart(state.env)) + n
   const backlinkClass = hasDuplicate ? kind.noteBacklinkErrorClass : kind.noteBacklinkClass
   const showAll = count > 1 && kind.showAllBacklinks
-  const backlinkAriaLabelPrefix = localeRuntime.backlinks[kind.isEndnote ? 'endnote' : 'footnote'].ariaLabelPrefix
+  const limit = showAll ? count : 1
   let html = ''
 
-  if (showAll) {
-    for (let i = 1; i <= count; i++) {
-      const suffixChar = formatRefSuffix(i, kind.duplicateMarkerIsNumeric)
-      const suffix = '-' + suffixChar
-      html += `<a href="#${refIdBase}${n}${suffix}" class="${backlinkClass}" role="doc-backlink"`
-      if (backlinkAriaLabelPrefix) {
-        html += ` aria-label="${backlinkAriaLabelPrefix}${kind.referencePrefix}${n}${suffix}"`
-      }
-      html += `>${kind.backlinkContent}`
-      if (kind.showTrailingBacklinkMarker) {
-        html += `<sup>${suffixChar}</sup>`
-      }
-      html += '</a>'
+  for (let i = 1; i <= limit; i++) {
+    const marker = count > 1 ? formatRefSuffix(kind, i) : ''
+    const suffix = marker ? '-' + marker : ''
+    html += `<a href="#${target}${suffix}" class="${backlinkClass}" role="doc-backlink"`
+    if (ariaPrefix) {
+      html += ` aria-label="${ariaPrefix}${kind.referencePrefix}${n}${showAll ? suffix : ''}"`
     }
-  } else {
-    const suffix = count > 1 ? '-' + formatRefSuffix(1, kind.duplicateMarkerIsNumeric) : ''
-    html += `<a href="#${refIdBase}${n}${suffix}" class="${backlinkClass}" role="doc-backlink"`
-    if (backlinkAriaLabelPrefix) {
-      html += ` aria-label="${backlinkAriaLabelPrefix}${kind.referencePrefix}${n}"`
-    }
-    html += `>${kind.backlinkContent}</a>`
+    html += `>${kind.backlinkContent}`
+    if (showAll && kind.showTrailingBacklinkMarker) html += `<sup>${marker}</sup>`
+    html += '</a>'
   }
 
   const token = new state.Token('html_inline', '', 0)
@@ -631,18 +459,26 @@ const createInlineParagraphTokens = (state, paragraphLevel, map, children) => {
 }
 
 const applyTokenInsertions = (tokens, insertions, insertedCount) => {
-  if (insertedCount === 0) return
-  const originalLength = tokens.length
-  let write = originalLength + insertedCount - 1
-  tokens.length = originalLength + insertedCount
+  // One splice shifts the tail once, including when both paragraphs of
+  // an empty note share this insertion point.
+  if (insertions.size === 1) {
+    const [index, inserted] = insertions.entries().next().value
+    tokens.splice(index, 0, ...inserted)
+    return
+  }
 
-  // Expand backwards once so every original token is moved at most once.
-  for (let i = originalLength; i >= 0; i--) {
-    if (i < originalLength) tokens[write--] = tokens[i]
-    const inserted = insertions.get(i)
+  let read = tokens.length
+  let write = read + insertedCount
+  tokens.length = write
+
+  // All insertions precede an existing token. Stop at the first insertion
+  // in source order so the unchanged prefix is neither read nor rewritten.
+  while (read > 0 && write > read) {
+    tokens[--write] = tokens[--read]
+    const inserted = insertions.get(read)
     if (!inserted) continue
     for (let j = inserted.length - 1; j >= 0; j--) {
-      tokens[write--] = inserted[j]
+      tokens[--write] = inserted[j]
     }
   }
 }
@@ -653,86 +489,31 @@ const footnote_plugin = (md, option) => {
   }
   const options = normalizeOptions(option)
   Object.defineProperty(md, PLUGIN_SENTINEL, { value: true })
-  const safeOptions = buildSafeOptions(md.utils.escapeHtml, options)
-  const duplicateMessageHtml = `<span class="footnote-error-message">${safeOptions.duplicates.message}</span>`
+  const { escapeHtml } = md.utils
+  const duplicateMessageHtml = `<span class="footnote-error-message">${escapeHtml(options.duplicates.message)}</span>`
+  const suffixCaches = { alpha: [''], numeric: [''] }
   const kinds = {
-    footnote: buildKindRuntime('footnote', options, safeOptions),
-    endnote: buildKindRuntime('endnote', options, safeOptions),
+    footnote: buildKindRuntime('footnote', options, escapeHtml, suffixCaches),
+    endnote: buildKindRuntime('endnote', options, escapeHtml, suffixCaches),
   }
   const duplicatePolicy = options.duplicates.policy
   const duplicateWarnEnabled = duplicatePolicy === 'warn'
   const duplicateStrictEnabled = duplicatePolicy === 'strict'
+  const injectDuplicateStyle = duplicateWarnEnabled && options.duplicates.injectStyle
   const endnotesPrefix = options.endnotes.prefix
-  const endnotesSection = options.endnotes.section
-  const safeEndnotesSection = safeOptions.endnotes.section
-  const endnotesHeadingTag = `h${endnotesSection.headingLevel}`
-  const alphaSuffixCache = ['']
-  const arabicSuffixCache = ['']
+  const section = options.endnotes.section
+  const fixedSection = section.label === null ? null : { sectionLabel: section.label }
   const localeRuntimeStateKey = Symbol('footnoteHereLocaleRuntime')
   const localeRuntimeCache = new Map()
   let lastDocIdRaw = ''
   let lastDocIdValue = ''
   const getDocIdPart = (env) => {
-    if (!env || typeof env !== 'object') return ''
-    const raw = typeof env.docId === 'string' && env.docId.length > 0 ? env.docId : ''
+    const raw = env?.docId
+    if (typeof raw !== 'string' || !raw) return ''
     if (raw === lastDocIdRaw) return lastDocIdValue
     lastDocIdRaw = raw
-    lastDocIdValue = raw ? `-${encodeUrlComponent(raw)}-` : ''
+    lastDocIdValue = `-${encodeUrlComponent(raw)}-`
     return lastDocIdValue
-  }
-  const formatRefSuffix = (index, useArabicNumerals) => {
-    const cache = useArabicNumerals ? arabicSuffixCache : alphaSuffixCache
-    if (cache[index]) return cache[index]
-
-    if (useArabicNumerals) {
-      const value = String(index)
-      cache[index] = value
-      return value
-    }
-
-    if (index <= 26) {
-      const value = String.fromCharCode(96 + index)
-      cache[index] = value
-      return value
-    }
-
-    let value = ''
-    let n = index
-    while (n > 0) {
-      n--
-      value = String.fromCharCode(97 + (n % 26)) + value
-      n = Math.floor(n / 26)
-    }
-    cache[index] = value
-    return value
-  }
-
-  const createLocaleRuntime = (locale) => {
-    const localeMessages = getLocaleMessages(locale)
-    const localeBacklinkAriaLabelPrefixFootnote = md.utils.escapeHtml(toOptionString(localeMessages?.backlinks?.footnote?.ariaLabelPrefix))
-    const localeBacklinkAriaLabelPrefixEndnote = md.utils.escapeHtml(toOptionString(localeMessages?.backlinks?.endnote?.ariaLabelPrefix))
-    const localeEndnotesSectionLabel = md.utils.escapeHtml(toOptionString(localeMessages?.endnotes?.section?.label))
-    return {
-      backlinks: {
-        footnote: {
-          ariaLabelPrefix: safeOptions.backlinks.footnote.ariaLabelPrefix === null
-            ? localeBacklinkAriaLabelPrefixFootnote
-            : safeOptions.backlinks.footnote.ariaLabelPrefix,
-        },
-        endnote: {
-          ariaLabelPrefix: safeOptions.backlinks.endnote.ariaLabelPrefix === null
-            ? localeBacklinkAriaLabelPrefixEndnote
-            : safeOptions.backlinks.endnote.ariaLabelPrefix,
-        },
-      },
-      endnotes: {
-        section: {
-          label: safeEndnotesSection.label === null
-            ? localeEndnotesSectionLabel
-            : safeEndnotesSection.label,
-        },
-      },
-    }
   }
 
   const getLocaleRuntime = (state) => {
@@ -741,18 +522,19 @@ const footnote_plugin = (md, option) => {
     const locale = resolveLocaleFromEnv(state.env)
     let runtime = localeRuntimeCache.get(locale)
     if (!runtime) {
-      runtime = createLocaleRuntime(locale)
+      const messages = getLocaleMessages(locale)
+      runtime = {
+        footnotes: escapeHtml(messages.backlinks.footnote.ariaLabelPrefix),
+        endnotes: escapeHtml(messages.backlinks.endnote.ariaLabelPrefix),
+        sectionLabel: messages.endnotes.section.label,
+      }
       localeRuntimeCache.set(locale, runtime)
     }
     state[localeRuntimeStateKey] = runtime
     return runtime
   }
 
-  md.renderer.rules.footnote_ref = (tokens, idx, rendererOptions, env, slf) => render_footnote_ref(tokens, idx, rendererOptions, env, slf, getDocIdPart, formatRefSuffix, kinds)
-  md.renderer.rules.footnote_open = (tokens, idx, rendererOptions, env, slf) => render_footnote_open(tokens, idx, rendererOptions, env, slf, getDocIdPart, kinds)
-  md.renderer.rules.footnote_close = (tokens, idx) => render_footnote_close(tokens, idx)
-  md.renderer.rules.footnote_anchor = (tokens, idx, _options, env) => render_footnote_anchor(tokens, idx, env, getDocIdPart, formatRefSuffix, duplicateMessageHtml, kinds)
-  md.renderer.rules.footnote_anchor_name  = (tokens, idx, _options, env) => render_footnote_anchor_name(tokens, idx, env, getDocIdPart)
+  installRenderers(md.renderer.rules, kinds, getDocIdPart, duplicateMessageHtml)
 
   // Reset plugin-owned env state for each parse to avoid cross-render leaks.
   const footnote_reset = (state) => {
@@ -791,7 +573,7 @@ const footnote_plugin = (md, option) => {
 
     const { label, markerEnd, contentStart } = definition
 
-    if (silent) { return true; }
+    if (silent) return true
 
     const isEndnote = isEndnoteLabel(label, endnotesPrefix)
     const fn = ensureNotesEnv(state.env, isEndnote ? 'endnotes' : 'footnotes')
@@ -828,7 +610,7 @@ const footnote_plugin = (md, option) => {
     const oldSCount = state.sCount[startLine]
     const oldParentType = state.parentType
 
-    const initial = state.sCount[startLine] + markerEnd - (bMarks[startLine] + tShift[startLine])
+    const initial = oldSCount + markerEnd - start
     let offset = initial
 
     for (let whitespacePos = markerEnd; whitespacePos < contentStart; whitespacePos++) {
@@ -850,7 +632,7 @@ const footnote_plugin = (md, option) => {
       state.sCount[startLine] += state.blkIndent
     }
 
-    state.md.block.tokenize(state, startLine, endLine, true)
+    state.md.block.tokenize(state, startLine, endLine)
     if (openToken) {
       openToken.map = [startLine, state.line]
     }
@@ -886,7 +668,7 @@ const footnote_plugin = (md, option) => {
       return false
     }
     const env = state.env
-    if (!env || (!env.footnotes && !env.endnotes)) { return false; }
+    if (!env || (!env.footnotes && !env.endnotes)) return false
 
     const reference = scanNoteReferenceMarker(src, start, posMax)
     if (!reference) return false
@@ -894,8 +676,8 @@ const footnote_plugin = (md, option) => {
     const isEndnote = isEndnoteLabel(label, endnotesPrefix)
     const key = ':' + label
     const fn = env[isEndnote ? 'endnotes' : 'footnotes']
-    const id = fn && fn.refs ? fn.refs[key] : undefined
-    if (id === undefined) { return false; }
+    const id = fn?.refs?.[key]
+    if (id === undefined) return false
     if (!silent) {
       const totalCounts = fn.totalCounts || (fn.totalCounts = [])
       const refOrdinal = (totalCounts[id] || 0) + 1
@@ -909,24 +691,60 @@ const footnote_plugin = (md, option) => {
     return true
   }
 
+  // markdown-it parses alt text in a separate inline state with the same env.
+  // Images render no anchors. Undo their counts before parsing the next block,
+  // and shift only the later visible references in this inline state.
+  const labelsByNotes = new WeakMap()
+  const footnote_image_alt = (state) => {
+    const env = state.env
+    if ((!env?.footnotes?.totalCounts && !env?.endnotes?.totalCounts) || !state.src.includes('![')) return
+
+    let removed
+    for (const token of state.tokens) {
+      if (token.type === 'image' && token.children) {
+        for (const child of token.children) {
+          if (child.type !== 'footnote_ref') continue
+          const { id, isEndnote } = child.meta
+          const key = isEndnote ? 'endnotes' : 'footnotes'
+          const notes = env[key]
+          let labels = labelsByNotes.get(notes)
+          if (!labels) {
+            labels = []
+            for (const ref of Object.keys(notes.refs)) labels[notes.refs[ref]] = ref.slice(1)
+            labelsByNotes.set(notes, labels)
+          }
+          child.type = 'text'
+          child.content = `[^${labels[id]}]`
+          child.meta = null
+          notes.totalCounts[id]--
+          removed ??= { footnotes: [], endnotes: [] }
+          removed[key][id] = (removed[key][id] || 0) + 1
+        }
+      } else if (removed && token.type === 'footnote_ref') {
+        const { id, isEndnote } = token.meta
+        token.meta.refOrdinal -= removed[isEndnote ? 'endnotes' : 'footnotes'][id] || 0
+      }
+    }
+  }
+
   const footnote_anchor = (state) => {
     if (!state.env.footnotes && !state.env.endnotes) return
     const tokens = state.tokens
     const noteRanges = []
 
-    const collectIndexedRanges = (notes) => {
+    const collectIndexedRanges = (notes, isEndnote) => {
       if (!notes) return true
       const positions = notes.positions
       if (!positions || positions.length !== notes.length) return false
       for (let i = 0; i < positions.length; i++) {
         const posOpen = positions[i]
         const noteOpen = tokens[posOpen]
-        const posClose = noteOpen && noteOpen.meta ? noteOpen.meta.closeIndex : -1
+        const posClose = noteOpen?.meta?.closeIndex
         const noteClose = tokens[posClose]
-        if (noteOpen?.type !== 'footnote_open' ||
-            noteClose?.type !== 'footnote_close' ||
-            posClose <= posOpen ||
-            noteOpen.meta.isEndnote !== noteClose.meta?.isEndnote) {
+        if (!Number.isInteger(posOpen) || !Number.isInteger(posClose) || posClose <= posOpen ||
+            noteOpen?.type !== 'footnote_open' || noteOpen.meta.id !== i ||
+            noteOpen.meta.isEndnote !== isEndnote ||
+            noteClose?.type !== 'footnote_close' || noteClose.meta?.isEndnote !== isEndnote) {
           return false
         }
         noteRanges.push({ posOpen, posClose, noteOpen })
@@ -936,7 +754,7 @@ const footnote_plugin = (md, option) => {
 
     // Parse-time indexes are the fast path. If an earlier core rule shifted the
     // stream, discard them and derive balanced ranges from the current tokens.
-    if (!collectIndexedRanges(state.env.footnotes) || !collectIndexedRanges(state.env.endnotes)) {
+    if (!collectIndexedRanges(state.env.footnotes, false) || !collectIndexedRanges(state.env.endnotes, true)) {
       noteRanges.length = 0
       const rangeStack = []
       for (let i = 0; i < tokens.length; i++) {
@@ -968,8 +786,8 @@ const footnote_plugin = (md, option) => {
       const kind = getKindRuntime(kinds, noteOpen.meta.isEndnote)
       const notes = state.env[kind.notesEnvKey]
       const id = noteOpen.meta.id
-      const counts = notes && notes.totalCounts ? notes.totalCounts[id] || 0 : 0
-      const duplicateDef = !!(notes && notes.duplicateCounts && notes.duplicateCounts[id] > 0)
+      const counts = notes?.totalCounts?.[id] || 0
+      const duplicateDef = notes?.duplicateCounts?.[id] > 0
       const paragraphLevel = noteOpen.level + 1
 
       const leadingAnchor = new state.Token('footnote_anchor', '', 0)
@@ -980,9 +798,10 @@ const footnote_plugin = (md, option) => {
       if (firstOpen && firstInline && firstOpen.type === 'paragraph_open' && firstInline.type === 'inline') {
         if (!firstInline.children) firstInline.children = []
         if (firstInline.children.length > 0) {
-          firstInline.children.unshift(createSpaceToken(state, firstInline.level))
+          firstInline.children.unshift(leadingAnchor, createSpaceToken(state, firstInline.level))
+        } else {
+          firstInline.children.push(leadingAnchor)
         }
-        firstInline.children.unshift(leadingAnchor)
       } else {
         const leadMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose))
         scheduleInsertion(
@@ -999,8 +818,7 @@ const footnote_plugin = (md, option) => {
           kind,
           duplicateDef,
           getDocIdPart,
-          formatRefSuffix,
-          getLocaleRuntime(state)
+          kind.ariaLabelPrefix ?? getLocaleRuntime(state)[kind.notesEnvKey]
         )
 
         const lastParagraphOpen = tokens[posClose - 3]
@@ -1029,8 +847,7 @@ const footnote_plugin = (md, option) => {
   }
 
   const inject_error_style = (state) => {
-    if (!options.duplicates.injectStyle) return
-    if (!duplicateWarnEnabled) return
+    if (!injectDuplicateStyle) return
     const diagnostics = state.env.footnoteHereDiagnostics
     if (!diagnostics || diagnostics.duplicateDefinitions.length === 0) return
 
@@ -1045,84 +862,71 @@ const footnote_plugin = (md, option) => {
     if (!endnotes || endnotes.length === 0) return
 
     const tokens = state.tokens
-    const seenIds = new Array(endnotes.length).fill(false)
+    const endnoteBlocks = new Array(endnotes.length)
     const noteKindStack = []
+    const parents = []
+    const ranges = []
+    let block
     let blockCount = 0
 
-    // Validate before mutating so malformed third-party token edits fail closed.
+    // Collect while validating. Each outer range is removed once, even if
+    // it contains nested endnotes that need their own entries in the list.
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
-      if (token.type === 'footnote_open' && token.meta) {
+      if (token.type === 'footnote_open') {
+        if (!token.meta) return
         const isEndnote = !!token.meta.isEndnote
         noteKindStack.push(isEndnote)
         if (isEndnote) {
           const id = token.meta.id
-          if (!Number.isInteger(id) || id < 0 || id >= endnotes.length || seenIds[id]) return
-          seenIds[id] = true
+          if (!Number.isInteger(id) || id < 0 || id >= endnotes.length || endnoteBlocks[id]) return
+          if (block) parents.push(block)
+          else ranges.push(i)
+          block = [token]
+          endnoteBlocks[id] = block
           blockCount++
+          continue
         }
-      } else if (token.type === 'footnote_close' && token.meta) {
-        const isEndnote = !!token.meta.isEndnote
-        if (noteKindStack.pop() !== isEndnote) return
+      }
+      if (block) block.push(token)
+      if (token.type === 'footnote_close') {
+        if (!token.meta || noteKindStack.pop() !== !!token.meta.isEndnote) return
+        if (token.meta.isEndnote) {
+          block = parents.length ? parents.pop() : null
+          if (!block) ranges.push(i + 1)
+        }
       }
     }
     if (noteKindStack.length !== 0 || blockCount !== endnotes.length) return
 
-    const endnoteBlocks = new Array(endnotes.length)
-    const blockStack = []
-    let write = 0
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]
-      if (token.type === 'footnote_open' && token.meta && token.meta.isEndnote) {
-        blockStack.push({ id: token.meta.id, tokens: [token] })
-        continue
-      }
-      if (token.type === 'footnote_close' && token.meta && token.meta.isEndnote) {
-        const block = blockStack.pop()
-        block.tokens.push(token)
-        endnoteBlocks[block.id] = block.tokens
-        continue
-      }
-      if (blockStack.length > 0) {
-        blockStack[blockStack.length - 1].tokens.push(token)
-      } else {
-        tokens[write++] = token
-      }
-    }
-
+    // Only a rendered automatic label needs the document locale. Cache the
+    // markup, while keeping each document's token objects independent.
+    const labels = fixedSection ?? getLocaleRuntime(state)
+    labels.sectionOpen ??= buildEndnotesSectionOpen(section, labels.sectionLabel, escapeHtml)
     const sectionOpen = new state.Token('html_block', '', 0)
-    const localeRuntime = getLocaleRuntime(state)
-    const endnotesSectionLabel = localeRuntime.endnotes.section.label
-    const attrs = []
-    if (!endnotesSection.useHeading && endnotesSectionLabel) {
-      attrs.push(`aria-label="${endnotesSectionLabel}"`)
-    }
-    if (endnotesSection.id) attrs.push(`id="${safeEndnotesSection.id}"`)
-    if (endnotesSection.className) attrs.push(`class="${safeEndnotesSection.className}"`)
-    attrs.push('role="doc-endnotes"')
-    let sectionContent = `<section ${attrs.join(' ')}>\n`
-    if (endnotesSection.useHeading && endnotesSectionLabel) {
-      sectionContent += `<${endnotesHeadingTag}>${endnotesSectionLabel}</${endnotesHeadingTag}>\n`
-    }
-    sectionContent += '<ol>\n'
-    sectionOpen.content = sectionContent
+    sectionOpen.content = labels.sectionOpen
 
     const sectionClose = new state.Token('html_block', '', 0)
     sectionClose.content = '</ol>\n</section>\n'
 
-    tokens.length = write
-    tokens.push(sectionOpen)
-    for (let i = 0; i < endnoteBlocks.length; i++) {
-      const block = endnoteBlocks[i]
-      if (!block) continue
-      for (let j = 0; j < block.length; j++) tokens.push(block[j])
+    // Compact only the gaps after the first endnote, preserving array identity.
+    let write = ranges[0]
+    for (let i = 1; i < ranges.length; i += 2) {
+      const end = ranges[i + 1] ?? tokens.length
+      for (let j = ranges[i]; j < end; j++) tokens[write++] = tokens[j]
     }
-    tokens.push(sectionClose)
+    tokens[write++] = sectionOpen
+    for (let i = 0; i < endnoteBlocks.length; i++) {
+      const items = endnoteBlocks[i]
+      for (let j = 0; j < items.length; j++) tokens[write++] = items[j]
+    }
+    tokens[write] = sectionClose
   }
 
   md.core.ruler.before('block', 'footnote_reset', footnote_reset)
   md.block.ruler.before('reference', 'footnote_def', footnote_def, { alt: [ 'paragraph', 'reference' ] })
   md.inline.ruler.after('image', 'footnote_ref', footnote_ref)
+  md.inline.ruler2.push('footnote_image_alt', footnote_image_alt)
   md.core.ruler.after('inline', 'footnote_anchor', footnote_anchor)
   md.core.ruler.after('footnote_anchor', 'footnote_error_style', inject_error_style)
   md.core.ruler.after('footnote_error_style', 'endnotes_move', move_endnotes_to_section)

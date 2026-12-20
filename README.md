@@ -28,6 +28,7 @@ HTML:
 
 Notice.
 - When multiple instances of the same footnote number appear in the main content, the default behavior is that the backlink from the footnote will refer to the first instance.
+- Note markers in image descriptions stay literal in the image's `alt` text. For example, in `![Map[^a]](map.png) See the map[^a]`, only the reference after the image receives a backlink.
 - Endnotes default to a trailing backlink style, and repeated endnote references render backlinks for all occurrences with visible `a`, `b`, `c`, ... suffix markers.
 - When the same footnote/endnote label is defined multiple times, behavior is controlled by `duplicates.policy` (default: `warn`).
 - When a note starts or ends with a non-paragraph block such as a list, heading, blockquote, or fence, the plugin inserts standalone label/backlink paragraphs as needed so numbering and return links remain visible.
@@ -134,16 +135,16 @@ npm install @peaceroad/markdown-it-footnote-here
 - Breaking change: options are now grouped into `references`, `backlinks`, `endnotes`, and `duplicates`.
 - Removed legacy keys now throw at plugin setup. This includes the old top-level keys such as `beforeSameBacklink`, `afterBacklink*`, `labelBra`, `labelKet`, `labelSupTag`, `backLabelBra`, `backLabelKet`, `endnotesPrefix`, `endnotesLabelPrefix`, `endnotesSection*`, `duplicateDefinition*`, `injectErrorStyle`, and the old shared `backlinks.content`, `backlinks.duplicateMarker`, `backlinks.trailingLabel`, `backlinks.ariaLabelPrefix`.
 - `references` (object): controls how note references render in main text.
-  - `footnote.prefix` / `endnote.prefix`: visible label prefix before the note number. Defaults are `''` for footnotes and `'E'` for endnotes.
+  - `footnote.prefix` / `endnote.prefix` precedes the number in the reference, the leading note label, and the trailing backlink's `aria-label`. Defaults are `''` for footnotes and `'E'` for endnotes.
   - `footnote.brackets.open` / `.close`, `endnote.brackets.open` / `.close`: visible brackets around note reference labels. Default: `'['` and `']'`.
   - `footnote.wrapInSup` / `endnote.wrapInSup`: whether that kind of note reference is wrapped in `<sup>`. Default: `false`.
 - `backlinks` (object): controls labels and return links inside note bodies.
   - `footnote.position` / `endnote.position`: `'before' | 'after' | 'both' | 'none'` (defaults: footnotes `'before'`, endnotes `'after'`).
-  - `footnote.duplicates` / `endnote.duplicates`: `'first' | 'all'` (defaults: footnotes `'first'`, endnotes `'all'`). `all` renders one backlink per repeated reference; `first` points back only to the first occurrence.
+  - `footnote.duplicates` / `endnote.duplicates` controls repeated references to the same note. At each enabled position, `'all'` links to every occurrence and `'first'` links only to the first. Footnotes default to `'first'` and endnotes to `'all'`. Use `duplicates.policy` for repeated definitions.
   - `footnote.brackets.open` / `.close`, `endnote.brackets.open` / `.close`: visible brackets used for leading note labels/backlinks. Default: `'['` and `']'`.
   - `footnote.content` / `endnote.content`: trailing backlink content. Default: `'↩'`.
   - `footnote.duplicateMarker` / `endnote.duplicateMarker`: visible duplicate suffix style, `'alpha' | 'numeric'` (default: `'alpha'`).
-  - `footnote.trailingLabel` / `endnote.trailingLabel`: whether trailing backlinks render a visible duplicate suffix marker, `'none' | 'marker'` (defaults: footnotes `'none'`, endnotes `'marker'`).
+  - `footnote.trailingLabel` / `endnote.trailingLabel` controls the visible suffix on trailing backlinks. With multiple references, `'marker'` shows the suffix when `position` is `'after'` or `'both'` and `duplicates` is `'all'`. Footnotes default to `'none'` and endnotes to `'marker'`.
   - `footnote.ariaLabelPrefix` / `endnote.ariaLabelPrefix`: prefix for trailing backlink `aria-label` values. Default: locale-aware auto. Built-in defaults are English `'Back to reference '` and Japanese `'元の参照に戻る '`.
   - Note: when `position` includes `before` and `duplicates` is `all`, duplicate references and leading backlinks use visible suffixes such as `a`, `b`, `c` (or `1`, `2`, `3` when `duplicateMarker: 'numeric'`).
   - Note: default endnotes use trailing backlinks with visible suffix markers, so repeated endnote references render return links such as `↩a`, `↩b`, `↩c`.
@@ -193,7 +194,7 @@ const md = mdit().use(mditFootnoteHere, {
 - Security note: option strings used in HTML output are escaped before rendering (labels, aria/id/class values, heading text, backlink content/message).
 - Locale note: when `backlinks.<kind>.ariaLabelPrefix` or `endnotes.section.label` is `null` or `undefined`, the plugin uses built-in locale-aware defaults based on `env.locale`, `env.preferredLocales[0]`, compatibility fallbacks `env.lang`, `env.language`, `env.preferredLanguage`, `env.preferredLanguages[0]`, then English as the final fallback.
 - Locale note: localized defaults are resolved during the full markdown-it parse/core pass. If the locale changes, call `md.render(src, env)` again or re-parse the source; `renderer.render(existingTokens, ...)` does not retroactively rewrite localized HTML tokens that were already generated during core transforms.
-- Locale note: explicit strings always win over locale-aware defaults. Use `''` to disable the built-in default text instead of inheriting it.
+- Explicit strings always win over locale-aware defaults. Use `''` to omit the corresponding label. The plugin reads the document locale only if a rendered label needs a localized default.
 - Unreferenced note-definition note: when a note definition has no matching reference, the note still renders its visible label, but backlink anchors are omitted so broken `href` targets are not emitted.
 - `env.docId` note: if provided, it is URL-encoded and applied consistently to note/ref ids to keep links valid and safe. Ill-formed lone UTF-16 surrogates are replaced with U+FFFD before encoding instead of aborting the render.
 - Reused-render note: repeated renders are stable because duplicate-reference suffixes are fixed during parse, and changing `env.docId` on a reused `env` object updates generated ids consistently.

@@ -1,6 +1,6 @@
 {
   "name": "@peaceroad/markdown-it-footnote-here",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "A markdown-it plugin that renders footnotes near their definitions and collects prefixed notes as endnotes.",
   "main": "index.js",
   "type": "module",
@@ -26,6 +26,6 @@
     "bench": "node scripts/bench.js"
   },
   "devDependencies": {
-    "markdown-it": "^15.0.0"
+    "markdown-it": "^15.1.0"
   }
 }
