@@ -72,6 +72,27 @@ const md = mdit().use(mditFootnoteHere)
 md.render(/*...*/) // See examples above
 ```
 
+## Optional attributes
+
+Register either `@peaceroad/markdown-it-attrs` or `markdown-it-attrs` once, in either order with this plugin. Without an attrs plugin the braces stay in the text.
+
+```md
+Body[^n]
+
+[^n]: Note text {.detail}
+    {.source}
+```
+
+Here `detail` belongs to the paragraph. The separate final line adds `source` to the note container (`aside.fn` or the endnote `li`). The attrs plugin chooses the target and filters the attributes before backlinks are inserted. Container IDs and roles are reserved so references keep working. Use a paragraph suffix for a custom paragraph ID.
+
+With `27" monitor {.detail}`, version `5.0.1-p7d.2` of the scoped package recognizes the suffix. Upstream `5.0.1` leaves it visible, as it does in an ordinary paragraph.
+
+### Spacing around note links
+
+By default, `text_join` merges the spaces around generated links into the adjacent text. A renderer registered as `md.renderer.rules.footnote_space` keeps these spaces in separate tokens. The line comment modes of `@peaceroad/markdown-it-renderer-inline-text` 0.12.1 and later use this hook to keep labels and backlinks outside comments.
+
+If an attribute-only paragraph contains just a backlink, it gets no extra space. An explicit space such as `&#32;` remains part of the body.
+
 ## Note grammar API
 
 Integrations that need footnote-style markers without this plugin's document-scoped numbering, placement, IDs, backlinks, or HTML can import the browser-safe pure scanners directly:

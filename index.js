@@ -309,11 +309,18 @@ const getKindRuntime = (kinds, isEndnote) => {
   return isEndnote ? kinds.endnote : kinds.footnote
 }
 
-const createSpaceToken = (state, level) => {
-  const token = new state.Token('text', '', 0)
-  token.content = ' '
-  token.level = level
-  return token
+const insertNoteAnchor = (state, inline, anchor, spaceType, before) => {
+  const children = inline.children ??= []
+  // An attribute-only paragraph can retain a single empty text token.
+  if (!children.length || (children.length === 1 && children[0].type === 'text' && children[0].content === '')) {
+    children[0] = anchor
+    return
+  }
+  const space = new state.Token(spaceType, '', 0)
+  space.content = ' '
+  space.level = inline.level
+  if (before) children.unshift(anchor, space)
+  else children.push(space, anchor)
 }
 
 const installRenderers = (rules, kinds, getDocIdPart, duplicateMessageHtml) => {
@@ -349,18 +356,33 @@ const installRenderers = (rules, kinds, getDocIdPart, duplicateMessageHtml) => {
   }
 
   rules.footnote_open = function render_footnote_open(tokens, idx, options, env, slf) {
-    const kind = getKindRuntime(kinds, tokens[idx].meta.isEndnote)
+    const token = tokens[idx]
+    const kind = getKindRuntime(kinds, token.meta.isEndnote)
     const id = renderAnchorName(tokens, idx, options, env, slf)
-    const noteId = tokens[idx].meta.id
+    const noteId = token.meta.id
     const notes = env?.[kind.notesEnvKey]
     const hasDuplicate = notes?.duplicateCounts?.[noteId] > 0
-    if (kind.isEndnote) {
-      if (hasDuplicate) return `<li id="${kind.noteDomPrefix}${id}" class="footnote-error">\n`
-      return `<li id="${kind.noteDomPrefix}${id}">\n`
+    const tag = kind.isEndnote ? 'li' : 'aside'
+    const role = kind.isEndnote ? '' : ' role="doc-footnote"'
+    let className = kind.isEndnote ? '' : kind.noteDomPrefix
+    if (hasDuplicate) className += (className ? ' ' : '') + 'footnote-error'
+    let extra = ''
+    if (token.attrs?.length) {
+      // Keep generated link targets stable. Render a copy so rendering the
+      // same tokens again never appends classes or mutates delegated attrs.
+      const attrs = []
+      for (const pair of token.attrs) {
+        const name = pair[0].toLowerCase()
+        if (name === 'id' || name === 'role') continue
+        if (name === 'class') className += (className ? ' ' : '') + pair[1]
+        else attrs.push(pair)
+      }
+      if (className) attrs.unshift(['class', className])
+      extra = slf.renderAttrs({ attrs })
+    } else if (className) {
+      extra = ` class="${className}"`
     }
-    let className = kind.noteDomPrefix
-    if (hasDuplicate) className += ' footnote-error'
-    return `<aside id="${kind.noteDomPrefix}${id}" class="${className}" role="doc-footnote">\n`
+    return `<${tag} id="${kind.noteDomPrefix}${id}"${extra}${role}>\n`
   }
 
   rules.footnote_close = function render_footnote_close(tokens, idx) {
@@ -419,21 +441,11 @@ const createAfterBackLinkToken = (state, count, n, kind, hasDuplicate, getDocIdP
   return token
 }
 
-const cloneTokenMap = (token) => {
-  if (!token || !token.map) return null
-  return [token.map[0], token.map[1]]
-}
-
-const findMappedToken = (tokens, start, end, fromEnd = false) => {
-  if (!fromEnd) {
-    for (let i = start; i < end; i++) {
-      if (tokens[i] && tokens[i].map) return tokens[i]
-    }
-    return null
-  }
-
-  for (let i = end - 1; i >= start; i--) {
-    if (tokens[i] && tokens[i].map) return tokens[i]
+const copyNoteMap = (tokens, start, end, fromStart) => {
+  const step = fromStart ? 1 : -1
+  for (let i = fromStart ? start : end - 1; i >= start && i < end; i += step) {
+    const map = tokens[i]?.map
+    if (map) return [map[0], map[1]]
   }
   return null
 }
@@ -773,7 +785,11 @@ const footnote_plugin = (md, option) => {
 
     let insertions = null
     let insertedCount = 0
-    const scheduleInsertion = (index, inserted) => {
+    const scheduleParagraph = (range, anchor, before) => {
+      const { posOpen, posClose, noteOpen } = range
+      const index = before ? posOpen + 1 : posClose
+      const map = copyNoteMap(tokens, posOpen, posClose, before)
+      const inserted = createInlineParagraphTokens(state, noteOpen.level + 1, map, [anchor])
       if (!insertions) insertions = new Map()
       const existing = insertions.get(index)
       if (existing) existing.push(...inserted)
@@ -781,33 +797,25 @@ const footnote_plugin = (md, option) => {
       insertedCount += inserted.length
     }
 
+    // Read the renderer once per parse so either installation order works.
+    const spaceType = typeof state.md.renderer.rules.footnote_space === 'function' ? 'footnote_space' : 'text'
     for (let i = 0; i < noteRanges.length; i++) {
-      const { posOpen, posClose, noteOpen } = noteRanges[i]
+      const range = noteRanges[i]
+      const { posOpen, posClose, noteOpen } = range
       const kind = getKindRuntime(kinds, noteOpen.meta.isEndnote)
       const notes = state.env[kind.notesEnvKey]
       const id = noteOpen.meta.id
       const counts = notes?.totalCounts?.[id] || 0
       const duplicateDef = notes?.duplicateCounts?.[id] > 0
-      const paragraphLevel = noteOpen.level + 1
 
       const leadingAnchor = new state.Token('footnote_anchor', '', 0)
       leadingAnchor.meta = { id, isEndnote: kind.isEndnote, hasDuplicateDefinition: duplicateDef }
 
-      const firstOpen = tokens[posOpen + 1]
-      const firstInline = tokens[posOpen + 2]
-      if (firstOpen && firstInline && firstOpen.type === 'paragraph_open' && firstInline.type === 'inline') {
-        if (!firstInline.children) firstInline.children = []
-        if (firstInline.children.length > 0) {
-          firstInline.children.unshift(leadingAnchor, createSpaceToken(state, firstInline.level))
-        } else {
-          firstInline.children.push(leadingAnchor)
-        }
+      const first = tokens[posOpen + 2]
+      if (tokens[posOpen + 1]?.type === 'paragraph_open' && first?.type === 'inline') {
+        insertNoteAnchor(state, first, leadingAnchor, spaceType, true)
       } else {
-        const leadMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose))
-        scheduleInsertion(
-          posOpen + 1,
-          createInlineParagraphTokens(state, paragraphLevel, leadMap, [leadingAnchor])
-        )
+        scheduleParagraph(range, leadingAnchor, true)
       }
 
       if (kind.hasAfter && counts > 0) {
@@ -821,24 +829,12 @@ const footnote_plugin = (md, option) => {
           kind.ariaLabelPrefix ?? getLocaleRuntime(state)[kind.notesEnvKey]
         )
 
-        const lastParagraphOpen = tokens[posClose - 3]
-        const lastInline = tokens[posClose - 2]
-        const lastParagraphClose = tokens[posClose - 1]
-        if (lastParagraphOpen && lastInline && lastParagraphClose &&
-            lastParagraphOpen.type === 'paragraph_open' &&
-            lastInline.type === 'inline' &&
-            lastParagraphClose.type === 'paragraph_close') {
-          if (!lastInline.children) lastInline.children = []
-          if (lastInline.children.length > 0) {
-            lastInline.children.push(createSpaceToken(state, lastInline.level))
-          }
-          lastInline.children.push(trailingAnchor)
+        const last = tokens[posClose - 2]
+        if (tokens[posClose - 3]?.type === 'paragraph_open' && last?.type === 'inline' &&
+            tokens[posClose - 1]?.type === 'paragraph_close') {
+          insertNoteAnchor(state, last, trailingAnchor, spaceType, false)
         } else {
-          const trailMap = cloneTokenMap(findMappedToken(tokens, posOpen, posClose, true))
-          scheduleInsertion(
-            posClose,
-            createInlineParagraphTokens(state, paragraphLevel, trailMap, [trailingAnchor])
-          )
+          scheduleParagraph(range, trailingAnchor, false)
         }
       }
     }
@@ -927,7 +923,9 @@ const footnote_plugin = (md, option) => {
   md.block.ruler.before('reference', 'footnote_def', footnote_def, { alt: [ 'paragraph', 'reference' ] })
   md.inline.ruler.after('image', 'footnote_ref', footnote_ref)
   md.inline.ruler2.push('footnote_image_alt', footnote_image_alt)
-  md.core.ruler.after('inline', 'footnote_anchor', footnote_anchor)
+  // Leave paragraph ends intact for curly_attributes (before linkify)
+  // regardless of which plugin was installed first.
+  md.core.ruler.after('linkify', 'footnote_anchor', footnote_anchor)
   md.core.ruler.after('footnote_anchor', 'footnote_error_style', inject_error_style)
   md.core.ruler.after('footnote_error_style', 'endnotes_move', move_endnotes_to_section)
 }

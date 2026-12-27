@@ -2,6 +2,8 @@ import fs from 'fs'
 import assert from 'assert'
 import mdit from 'markdown-it'
 import footnotes from '../index.js'
+import upstreamAttrs from 'markdown-it-attrs'
+import peaceroadAttrs from '@peaceroad/markdown-it-attrs'
 
 const createMd = (option) => mdit().use(footnotes, option)
 
@@ -272,6 +274,17 @@ const runDirectTests = () => {
     assert.deepStrictEqual(lead.map, tokens[open].map)
     assert.notStrictEqual(lead.map, tokens[open].map)
     assert.strictEqual(tokens[close - 2].children[0].type, 'html_inline')
+    const endnote = tokens.findIndex(t => t.type === 'footnote_open' && t.meta.isEndnote)
+    const children = tokens[endnote + 2].children
+    assert.deepStrictEqual(children.map(t => t.type), ['footnote_anchor', 'text', 'html_inline'])
+    assert.strictEqual(children[1].content, ' end ')
+
+    mdSparse.renderer.rules.footnote_space = () => ' '
+    const separated = mdSparse.parse(source, {})
+    const body = separated[endnote + 2].children
+    assert.deepStrictEqual(body.map(t => t.type),
+      ['footnote_anchor', 'footnote_space', 'text', 'footnote_space', 'html_inline'])
+    assert.strictEqual(body[2].content, 'end')
     assert.strictEqual(tokens.at(-1).content, '</ol>\n</section>\n')
   })
 
@@ -891,6 +904,63 @@ const runDirectTests = () => {
     assert.strictEqual((rendered.match(/<aside /g) || []).length, count)
     assert.strictEqual((rendered.match(/class="fn-backlink"/g) || []).length, count * 2)
     assert.ok(rendered.includes(`id="fn${count}"`))
+  })
+
+  check('attrs on footnotes and endnotes', () => {
+    const quoted = '27" モニター {.note}'
+    const source = '本文[^n][^n][^en-x][^en-x]\n\n[^n]: ' + quoted
+      + '\n\n[^en-x]: 先頭 {.first}\n\n    末尾 {.last}\n    {.box #other role=bad data-x="a&b"}'
+    assert.ok(createMd().render(source).includes('末尾 {.last}\n{.box'))
+    for (const attrs of [upstreamAttrs, peaceroadAttrs]) {
+      const recognizesQuote = attrs === peaceroadAttrs
+      const baseline = mdit().use(attrs)
+      const paragraph = recognizesQuote
+        ? '<p class="note">27&quot; モニター</p>\n'
+        : '<p>27&quot; モニター {.note}</p>\n'
+      assert.equal(baseline.render(quoted), paragraph)
+      for (const attrsFirst of [true, false]) {
+        const make = (options, filters) => attrsFirst
+          ? mdit().use(attrs, filters).use(footnotes, options)
+          : createMd(options).use(attrs, filters)
+        const parser = make()
+        const env = {}
+        const tokens = parser.parse(source, env)
+        const html = parser.renderer.render(tokens, parser.options, env)
+        assert.equal(parser.renderer.render(tokens, parser.options, env), html)
+        assert.deepEqual(tokens.filter(t => t.type === 'paragraph_open').map(t => t.attrGet('class')),
+          [null, recognizesQuote ? 'note' : null, 'first', 'last'])
+        const endnote = tokens.find(t => t.type === 'footnote_open' && t.meta.isEndnote)
+        assert.equal(endnote.attrGet('class'), 'box')
+        assert.deepEqual(endnote.map, [4, 8])
+        assert.ok(html.includes(paragraph.replace('>27', '><a href="#fn-ref1-a" class="fn-backlink" role="doc-backlink">[1]</a> 27')))
+        assert.ok(html.includes('<li id="en1" class="box" data-x="a&amp;b">\n<p class="first"><span class="en-label">[E1]</span> 先頭</p>'))
+        assert.ok(html.includes('<p class="last">末尾 <a href="#en-ref1-a"'))
+        assert.ok(html.includes('href="#en-ref1-b"'))
+        const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1])
+        assert.equal(new Set(ids).size, ids.length)
+        for (const [, target] of html.matchAll(/ href="#([^"]+)"/g)) assert.ok(ids.includes(target))
+        assert.equal(parser.render('普通の段落', env), '<p>普通の段落</p>\n')
+        assert.equal(parser.render(source, env), html)
+
+        const list = parser.render('本文[^n]\n\n[^n]: - 文&amp;{.item}\n    {.list}')
+        assert.ok(list.includes('<ul class="list">\n<li class="item">文&amp;</li>\n</ul>'))
+        const after = make({ backlinks: { footnote: { position: 'after' } } })
+        const body = after.render('本文[^n]\n\n[^n]: 本文 {.p}\n    {.box #other ROLE=bad}')
+        assert.ok(body.includes('<aside id="fn1" class="fn box" role="doc-footnote">\n<p class="p"><span class="fn-label">[1]</span> 本文 <a href="#fn-ref1"'))
+        const empty = '本文[^n][^en-x]\n\n[^n]: {.first}\n\n    {.last}\n\n[^en-x]: 先頭\n\n    {.last}'
+        const last = after.render(empty, env)
+        assert.ok(last.includes('<p class="first"><span class="fn-label">[1]</span></p>'))
+        for (const prefix of ['fn', 'en']) assert.ok(last.includes('<p class="last"><a href="#' + prefix + '-ref1"'))
+        assert.ok(after.render(empty.replace('{.last}', '&#32; {.last}'), env)
+          .includes('<p class="last">  <a href="#fn-ref1"'))
+
+        const filtered = make({}, { allowedAttributes: ['class'], allowedAttributeValues: ['keep'] })
+        const result = filtered.render('本文[^n]\n\n[^n]: 本文 {.drop #keep}\n    {.keep data-x=keep}')
+        assert.ok(result.includes('<aside id="fn1" class="fn keep" role="doc-footnote">\n<p>'))
+        assert.ok(result.includes('</a> 本文</p>'))
+        assert.ok(!result.includes('data-x='))
+      }
+    }
   })
 
   check('markdown-it-noop-parity', () => {
