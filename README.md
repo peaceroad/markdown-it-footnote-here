@@ -74,7 +74,17 @@ md.render(/*...*/) // See examples above
 
 ## Optional attributes
 
-Register either `@peaceroad/markdown-it-attrs` or `markdown-it-attrs` once, in either order with this plugin. Without an attrs plugin the braces stay in the text.
+This plugin works without attrs. For Markdown attributes, install upstream `markdown-it-attrs` or the `@peaceroad/markdown-it-attrs` fork in your application. Register just one, before or after this plugin. If your parser already uses attrs, keep that registration.
+
+```js
+import mdit from 'markdown-it'
+import attrs from 'markdown-it-attrs'
+import footnoteHere from '@peaceroad/markdown-it-footnote-here'
+
+const md = mdit().use(attrs).use(footnoteHere)
+```
+
+To use the fork, change the `attrs` import to `@peaceroad/markdown-it-attrs`. Without attrs, the braces below stay in the note text.
 
 ```md
 Body[^n]
@@ -85,7 +95,7 @@ Body[^n]
 
 Here `detail` belongs to the paragraph. The separate final line adds `source` to the note container (`aside.fn` or the endnote `li`). The attrs plugin chooses the target and filters the attributes before backlinks are inserted. Container IDs and roles are reserved so references keep working. Use a paragraph suffix for a custom paragraph ID.
 
-With `27" monitor {.detail}`, version `5.0.1-p7d.2` of the scoped package recognizes the suffix. Upstream `5.0.1` leaves it visible, as it does in an ordinary paragraph.
+**Double quotes in note text.** In `[^n]: 27" monitor {.detail}`, upstream `markdown-it-attrs` 5.0.1 leaves `{.detail}` visible. The fork `@peaceroad/markdown-it-attrs` 5.0.1-p7d.2 applies `class="detail"` to the paragraph and keeps `27" monitor` as the body. The same difference occurs in ordinary paragraphs.
 
 ### Spacing around note links
 
